@@ -1,0 +1,159 @@
+@import "tailwindcss";
+
+:root {
+  --accent-color: #10B981;
+  --accent-rgb: 16, 185, 129;
+  --bg-surface: #09090B;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-surface);
+    color: #FAFAFA;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    letter-spacing: 0.005em;
+    overflow-x: hidden;
+  }
+
+  button,
+  [role="button"],
+  a,
+  input,
+  select {
+    font-family: inherit;
+  }
+}
+
+.font-mono-tabular {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.glass-surface {
+  background: rgba(24, 24, 27, 0.72);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.hairline-border {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(39, 39, 42, 0.45) 25%,
+    rgba(63, 63, 70, 0.65) 50%,
+    rgba(39, 39, 42, 0.45) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.6s infinite linear;
+}
+
+@keyframes marquee-slide {
+  0%, 15% {
+    transform: translateX(0%);
+  }
+  85%, 100% {
+    transform: translateX(-45%);
+  }
+}
+
+.animate-marquee {
+  display: inline-block;
+  animation: marquee-slide 10s linear infinite alternate;
+}
+
+@keyframes slow-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-spin-slow {
+  animation: slow-spin 18s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-marquee,
+  .animate-spin-slow,
+  .skeleton-shimmer {
+    animation: none !important;
+  }
+}
+
+input[type="range"].obsidian-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].obsidian-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+}
+
+input[type="range"].obsidian-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #FAFAFA;
+  margin-top: -5px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+  transition: transform 150ms ease;
+}
+
+input[type="range"].obsidian-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.18);
+}
+
+input[type="range"].obsidian-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+}
+
+input[type="range"].obsidian-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: none;
+  border-radius: 9999px;
+  background: #FAFAFA;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}

@@ -1,0 +1,872 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  Download,
+  FileDown,
+  Heart,
+  Languages,
+  ListMusic,
+  Loader2,
+  MessageSquareQuote,
+  Pause,
+  Play,
+  Repeat,
+  Repeat1,
+  RotateCcw,
+  RotateCw,
+  Settings2,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
+  Timer,
+} from 'lucide-react';
+import type {
+  AudioQuality,
+  LyricLine,
+  LyricsLanguageMode,
+  RepeatMode,
+  SkipIntervalSeconds,
+  SleepTimerOption,
+  Track,
+} from '../types/music';
+import { translateLyricsLines } from '../services/musicApi';
+import {
+  detectLyricsScript,
+  transliterateLyricsLines,
+} from '../utils/lyricsTransliterator';
+import {
+  formatTime,
+  getActiveLyricIndex,
+  PLAYBACK_SPEEDS,
+} from '../utils/musicLogic';
+import { ArtworkImage } from './ArtworkImage';
+
+interface FullScreenPlayerProps {
+  isOpen: boolean;
+  track: Track | null;
+  isPlaying: boolean;
+  isBuffering: boolean;
+  currentTime: number;
+  duration: number;
+  shuffle: boolean;
+  repeatMode: RepeatMode;
+  playbackSpeed: number;
+  audioQuality: AudioQuality;
+  skipInterval: SkipIntervalSeconds;
+  sleepTimerOption: SleepTimerOption;
+  sleepSecondsLeft: number | null;
+  bitrateLabel: string;
+  isLiked: boolean;
+  isDownloaded: boolean;
+  isDownloading: boolean;
+  downloadProgress?: number;
+  lyrics: LyricLine[];
+  isLoadingLyrics: boolean;
+  isSyncedLyrics: boolean;
+  lyricsLanguage: LyricsLanguageMode;
+  onChangeLyricsLanguage: (mode: LyricsLanguageMode) => void;
+  onClose: () => void;
+  onTogglePlay: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+  onSeek: (seconds: number) => void;
+  onSkipRelative: (deltaSeconds: number) => void;
+  onToggleShuffle: () => void;
+  onCycleRepeat: () => void;
+  onChangeSpeed: (speed: number) => void;
+  onChangeQuality: (quality: AudioQuality) => void;
+  onToggleLike: (track: Track) => void;
+  onDownload: (track: Track) => void;
+  onSaveToDevice: (track: Track) => void;
+  onRemoveDownload: (trackId: string) => void;
+  onAddToPlaylist: (track: Track) => void;
+  onOpenSettings: () => void;
+}
+
+const QUALITY_OPTIONS: { value: AudioQuality; label: string; detail: string }[] = [
+  { value: 'high', label: 'Extreme (320kbps)', detail: 'Up to 320 kbps MP4 / OPUS' },
+  { value: 'medium', label: 'High (160kbps)', detail: '160 kbps adaptive stream' },
+  { value: 'data-saver', label: 'Data Saver (96kbps)', detail: '96 kbps low bandwidth' },
+];
+
+const LYRICS_LANGUAGE_OPTIONS: { value: LyricsLanguageMode; label: string }[] = [
+  { value: 'original', label: 'Original' },
+  { value: 'romanized', label: 'Roman (EN)' },
+  { value: 'en', label: 'English' },
+  { value: 'bn', label: 'বাংলা' },
+  { value: 'hi', label: 'हिन्दी' },
+];
+
+export function FullScreenPlayer({
+  isOpen,
+  track,
+  isPlaying,
+  isBuffering,
+  currentTime,
+  duration,
+  shuffle,
+  repeatMode,
+  playbackSpeed,
+  audioQuality,
+  skipInterval,
+  sleepTimerOption,
+  sleepSecondsLeft,
+  bitrateLabel,
+  isLiked,
+  isDownloaded,
+  isDownloading,
+  downloadProgress,
+  lyrics,
+  isLoadingLyrics,
+  isSyncedLyrics,
+  lyricsLanguage,
+  onChangeLyricsLanguage,
+  onClose,
+  onTogglePlay,
+  onPrev,
+  onNext,
+  onSeek,
+  onSkipRelative,
+  onToggleShuffle,
+  onCycleRepeat,
+  onChangeSpeed,
+  onChangeQuality,
+  onToggleLike,
+  onDownload,
+  onSaveToDevice,
+  onRemoveDownload,
+  onAddToPlaylist,
+  onOpenSettings,
+}: FullScreenPlayerProps) {
+  const [showLyrics, setShowLyrics] = useState(false);
+  const [showAudioSettings, setShowAudioSettings] = useState(false);
+  const [translatedLyrics, setTranslatedLyrics] = useState<LyricLine[] | null>(null);
+  const [isTranslatingLyrics, setIsTranslatingLyrics] = useState(false);
+  const [translationError, setTranslationError] = useState<string | null>(null);
+  const [tapHud, setTapHud] = useState<{ side: 'left' | 'right'; label: string } | null>(null);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const touchStartRef = useRef<{ y: number; x: number; active: boolean }>({
+    y: 0,
+    x: 0,
+    active: false,
+  });
+  const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
+  const lastTapRef = useRef<{ time: number; side: 'left' | 'right' }>({
+    time: 0,
+    side: 'left',
+  });
+  const activeLyricRef = useRef<HTMLButtonElement | null>(null);
+
+  const detectedScript = useMemo(() => detectLyricsScript(lyrics), [lyrics]);
+
+  const romanizedLyrics = useMemo(() => {
+    if (lyrics.length === 0) return [];
+    if (detectedScript === 'latin') return lyrics;
+    return transliterateLyricsLines(lyrics);
+  }, [detectedScript, lyrics]);
+
+  useEffect(() => {
+    setTranslatedLyrics(null);
+    setTranslationError(null);
+    if (
+      !track ||
+      lyrics.length === 0 ||
+      lyricsLanguage === 'original' ||
+      lyricsLanguage === 'romanized'
+    ) {
+      setIsTranslatingLyrics(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsTranslatingLyrics(true);
+    translateLyricsLines(track.id, lyrics, lyricsLanguage)
+      .then((res) => {
+        if (!cancelled) {
+          setTranslatedLyrics(res);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setTranslationError(
+            err instanceof Error ? err.message : 'Unable to translate lyrics.',
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsTranslatingLyrics(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [lyrics, lyricsLanguage, track]);
+
+  const displayedLyrics = useMemo(() => {
+    if (lyricsLanguage === 'romanized') return romanizedLyrics;
+    if (
+      (lyricsLanguage === 'en' || lyricsLanguage === 'bn' || lyricsLanguage === 'hi') &&
+      translatedLyrics
+    ) {
+      return translatedLyrics;
+    }
+    return lyrics;
+  }, [lyrics, lyricsLanguage, romanizedLyrics, translatedLyrics]);
+
+  const safeDuration = track ? (duration > 0 ? duration : track.duration || 1) : 1;
+  const clampedTime = Math.min(safeDuration, Math.max(0, currentTime));
+  const remaining = Math.max(0, safeDuration - clampedTime);
+  const progressPct = (clampedTime / safeDuration) * 100;
+  const activeLyricIdx = isSyncedLyrics ? getActiveLyricIndex(displayedLyrics, clampedTime) : -1;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showAudioSettings) {
+          setShowAudioSettings(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [isOpen, onClose, showAudioSettings]);
+
+  useEffect(() => {
+    if (isOpen && showLyrics && activeLyricIdx >= 0 && activeLyricRef.current) {
+      activeLyricRef.current.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }
+  }, [isOpen, activeLyricIdx, showLyrics]);
+
+  useEffect(() => {
+    if (!tapHud) return;
+    const timer = window.setTimeout(() => setTapHud(null), 650);
+    return () => window.clearTimeout(timer);
+  }, [tapHud]);
+
+  if (!isOpen || !track) return null;
+
+  const triggerArtworkZoneTap = (side: 'left' | 'right') => {
+    const now = Date.now();
+    if (lastTapRef.current.side === side && now - lastTapRef.current.time < 320) {
+      const delta = side === 'left' ? -skipInterval : skipInterval;
+      onSkipRelative(delta);
+      setTapHud({
+        side,
+        label: delta < 0 ? `${delta}s` : `+${delta}s`,
+      });
+      lastTapRef.current = { time: 0, side };
+    } else {
+      lastTapRef.current = { time: now, side };
+    }
+  };
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (showAudioSettings) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.tagName === 'INPUT') return;
+    if (
+      showLyrics &&
+      lyricsScrollRef.current &&
+      lyricsScrollRef.current.contains(target) &&
+      lyricsScrollRef.current.scrollTop > 4
+    ) {
+      return;
+    }
+    const touch = e.touches[0];
+    if (!touch) return;
+    touchStartRef.current = { y: touch.clientY, x: touch.clientX, active: true };
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!touchStartRef.current.active) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    const dy = touch.clientY - touchStartRef.current.y;
+    const dx = Math.abs(touch.clientX - touchStartRef.current.x);
+    if (dy > 8 && dy > dx) {
+      setDragOffsetY(Math.min(220, dy));
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (!touchStartRef.current.active) return;
+    touchStartRef.current.active = false;
+    if (dragOffsetY > 90) {
+      setDragOffsetY(0);
+      onClose();
+    } else {
+      setDragOffsetY(0);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Now playing ${track.title} by ${track.artist}`}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      style={{
+        transform: dragOffsetY > 0 ? `translateY(${dragOffsetY}px)` : undefined,
+        opacity: dragOffsetY > 0 ? Math.max(0.55, 1 - dragOffsetY / 340) : 1,
+      }}
+      className={`fixed inset-0 z-50 bg-[var(--bg-surface)] flex flex-col overflow-hidden ${
+        dragOffsetY === 0 ? 'transition-all duration-200 ease-out' : ''
+      }`}
+    >
+      {/* Dynamic Blurred Album Background Glow */}
+      <div className="absolute inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
+        {track.thumbnail && (
+          <img
+            src={track.thumbnail}
+            alt=""
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover scale-125 blur-3xl opacity-25 transition-all duration-700"
+          />
+        )}
+        <div
+          className="absolute inset-0 transition-colors duration-700"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 25%, rgba(var(--accent-rgb), 0.24) 0%, rgba(9, 9, 11, 0.88) 60%, var(--bg-surface) 100%)',
+          }}
+        />
+      </div>
+
+      {/* Mobile Swipe Handle */}
+      <div className="relative z-10 md:hidden flex justify-center pt-2 pt-safe" aria-hidden="true">
+        <span className="w-10 h-1 rounded-full bg-white/20" />
+      </div>
+
+      {/* Top Navigation Row */}
+      <header className="relative z-10 flex items-center justify-between px-4 sm:px-8 pt-2 md:pt-4 md:pt-safe pb-2">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Minimize player"
+          className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full glass-surface text-zinc-200 hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)]"
+        >
+          <ChevronDown className="w-5 h-5" />
+        </button>
+
+        <div className="text-center px-3 min-w-0">
+          <p className="text-[11px] font-medium text-[#A1A1AA] truncate">
+            {isDownloaded ? 'Offline Cache' : 'Streaming Audio'}
+            {sleepTimerOption !== 'off' && (
+              <span className="ml-1.5 text-[var(--accent-color)] font-mono-tabular">
+                · <Timer className="w-3 h-3 inline -mt-0.5" />{' '}
+                {sleepTimerOption === 'end-of-track'
+                  ? 'EOT'
+                  : sleepSecondsLeft !== null
+                    ? formatTime(sleepSecondsLeft)
+                    : ''}
+              </span>
+            )}
+          </p>
+          <p className="font-mono-tabular text-[11px] text-zinc-400 truncate">
+            {bitrateLabel || 'HQ Audio'}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowAudioSettings((prev) => !prev)}
+          aria-label="Audio quality and playback speed"
+          aria-expanded={showAudioSettings}
+          className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)] ${
+            showAudioSettings
+              ? 'bg-[var(--accent-color)] text-zinc-950'
+              : 'glass-surface text-zinc-200 hover:text-white'
+          }`}
+        >
+          <SlidersHorizontal className="w-4 h-4" />
+        </button>
+      </header>
+
+      {/* Main Content Area */}
+      <div className="relative z-10 flex-1 min-h-0 flex flex-col justify-between max-w-4xl w-full mx-auto px-6 sm:px-10 py-3 overflow-y-auto no-scrollbar">
+        {!showLyrics ? (
+          /* Centered Album Art with Double-Tap Left/Right 10s Seek Zones */
+          <div className="flex-1 flex flex-col items-center justify-center py-3 gap-2">
+            <div
+              className={`relative w-64 h-64 sm:w-80 sm:h-80 rounded-3xl overflow-hidden shadow-[0_24px_80px_rgba(0,0,0,0.75)] hairline-border transition-transform duration-500 ease-out select-none ${
+                isPlaying ? 'scale-[1.03]' : 'scale-100'
+              }`}
+            >
+              <ArtworkImage
+                src={track.thumbnail}
+                alt={`${track.title} album art`}
+                className="w-full h-full"
+              />
+
+              {/* Double-tap seek zones */}
+              <button
+                type="button"
+                aria-label={`Double tap left to rewind ${skipInterval} seconds`}
+                onClick={() => triggerArtworkZoneTap('left')}
+                onDoubleClick={() => {
+                  onSkipRelative(-skipInterval);
+                  setTapHud({ side: 'left', label: `-${skipInterval}s` });
+                }}
+                className="absolute inset-y-0 left-0 w-1/2 bg-transparent focus:outline-none"
+              />
+              <button
+                type="button"
+                aria-label={`Double tap right to skip forward ${skipInterval} seconds`}
+                onClick={() => triggerArtworkZoneTap('right')}
+                onDoubleClick={() => {
+                  onSkipRelative(skipInterval);
+                  setTapHud({ side: 'right', label: `+${skipInterval}s` });
+                }}
+                className="absolute inset-y-0 right-0 w-1/2 bg-transparent focus:outline-none"
+              />
+
+              {tapHud && (
+                <div
+                  className={`absolute inset-y-0 ${
+                    tapHud.side === 'left' ? 'left-0 w-1/2' : 'right-0 w-1/2'
+                  } bg-black/55 backdrop-blur-sm flex flex-col items-center justify-center text-white pointer-events-none`}
+                >
+                  {tapHud.side === 'left' ? (
+                    <RotateCcw className="w-6 h-6 mb-1" />
+                  ) : (
+                    <RotateCw className="w-6 h-6 mb-1" />
+                  )}
+                  <span className="font-mono-tabular text-sm font-semibold">{tapHud.label}</span>
+                </div>
+              )}
+            </div>
+            <p className="text-[11px] text-zinc-500">
+              Double-tap artwork sides to seek ±{skipInterval}s
+            </p>
+          </div>
+        ) : (
+          /* Apple Music-Style Blurred & Auto-Scrolling Synced Lyrics View with Language/Script Switcher */
+          <div
+            ref={lyricsScrollRef}
+            aria-label="Track lyrics"
+            className="flex-1 min-h-[240px] my-2 rounded-3xl glass-surface p-5 sm:p-8 overflow-y-auto space-y-4"
+          >
+            <div className="space-y-3 pb-3 border-b border-white/[0.08]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#A1A1AA] inline-flex items-center gap-1.5">
+                  <Languages className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+                  <span>
+                    {isSyncedLyrics ? 'Synced Lyrics · Tap line to seek' : 'Lyrics'}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowLyrics(false)}
+                  className="text-xs text-[var(--accent-color)] font-medium hover:underline shrink-0"
+                >
+                  Show Artwork
+                </button>
+              </div>
+
+              {/* Lyrics Script / Language Switcher */}
+              <div
+                role="group"
+                aria-label="Lyrics language or script"
+                className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
+              >
+                {LYRICS_LANGUAGE_OPTIONS.map((opt) => {
+                  const active = lyricsLanguage === opt.value;
+                  const label =
+                    opt.value === 'romanized' && detectedScript === 'devanagari'
+                      ? 'Hindi → EN'
+                      : opt.value === 'romanized' && detectedScript === 'bengali'
+                        ? 'Bangla → EN'
+                        : opt.label;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => onChangeLyricsLanguage(opt.value)}
+                      aria-pressed={active}
+                      className={`min-h-[30px] px-3 py-1 rounded-full text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-[var(--accent-color)] text-zinc-950 font-semibold'
+                          : 'bg-zinc-900/80 text-zinc-300 hover:text-white hairline-border'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {isLoadingLyrics || isTranslatingLyrics ? (
+              <div className="space-y-3 py-4">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <div key={i} className="h-5 w-3/4 rounded skeleton-shimmer" />
+                ))}
+              </div>
+            ) : translationError ? (
+              <div className="py-8 text-center space-y-2">
+                <p className="text-sm font-medium text-[#FAFAFA]">Translation unavailable</p>
+                <p className="text-xs text-[#A1A1AA]">{translationError}</p>
+                <button
+                  type="button"
+                  onClick={() => onChangeLyricsLanguage('romanized')}
+                  className="min-h-[36px] px-4 py-1.5 rounded-full bg-[var(--accent-color)] text-zinc-950 text-xs font-semibold"
+                >
+                  Switch to Roman (EN)
+                </button>
+              </div>
+            ) : displayedLyrics.length > 0 ? (
+              <div className="space-y-4 py-4">
+                {displayedLyrics.map((line, index) => {
+                  const active = index === activeLyricIdx;
+                  return (
+                    <button
+                      key={`${index}-${line.text.slice(0, 12)}`}
+                      ref={active ? activeLyricRef : null}
+                      type="button"
+                      disabled={line.time === null}
+                      onClick={() => {
+                        if (line.time !== null) {
+                          onSeek(line.time);
+                        }
+                      }}
+                      className={`block w-full text-left leading-snug transition-all duration-300 ease-out origin-left ${
+                        active
+                          ? 'text-xl sm:text-2xl text-[#FAFAFA] font-semibold scale-[1.02] blur-none'
+                          : line.time !== null
+                            ? 'text-base sm:text-lg text-zinc-400/70 blur-[0.65px] hover:blur-none hover:text-zinc-200'
+                            : 'text-base sm:text-lg text-zinc-300'
+                      }`}
+                    >
+                      {line.text}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="py-10 text-center space-y-1.5">
+                <p className="text-sm font-medium text-[#FAFAFA]">Lyrics unavailable</p>
+                <p className="text-xs text-[#A1A1AA]">
+                  No synced or plain lyrics were found on LRCLIB for this track.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Controls Block */}
+        <div className="space-y-4 pb-4 pb-safe pt-2">
+          {/* Track Metadata + Like / Download / Save to Phone / Playlist */}
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-[#FAFAFA] truncate">
+                {track.title}
+              </h2>
+              <p className="text-sm text-[#A1A1AA] truncate mt-0.5">{track.artist}</p>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => onToggleLike(track)}
+                aria-label={isLiked ? `Unlike ${track.title}` : `Like ${track.title}`}
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full glass-surface text-zinc-300 hover:text-white transition-colors"
+              >
+                <Heart
+                  className={`w-4 h-4 ${
+                    isLiked ? 'fill-[var(--accent-color)] text-[var(--accent-color)]' : ''
+                  }`}
+                />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onAddToPlaylist(track)}
+                aria-label={`Add ${track.title} to playlist`}
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full glass-surface text-zinc-300 hover:text-white transition-colors"
+              >
+                <ListMusic className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => (isDownloaded ? onRemoveDownload(track.id) : onDownload(track))}
+                disabled={isDownloading}
+                aria-label={
+                  isDownloaded
+                    ? `Remove offline copy of ${track.title}`
+                    : `Download ${track.title} for offline playback`
+                }
+                className="min-w-[40px] min-h-[40px] px-1 flex items-center justify-center rounded-full glass-surface text-zinc-300 hover:text-white transition-colors"
+              >
+                {isDownloading ? (
+                  typeof downloadProgress === 'number' && downloadProgress > 0 ? (
+                    <span className="font-mono-tabular text-[11px] font-semibold text-[var(--accent-color)]">
+                      {downloadProgress}%
+                    </span>
+                  ) : (
+                    <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-color)]" />
+                  )
+                ) : isDownloaded ? (
+                  <Check className="w-4 h-4 text-[var(--accent-color)]" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onSaveToDevice(track)}
+                aria-label={`Save ${track.title} audio file to phone`}
+                title="Save Audio File to Phone"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full glass-surface text-zinc-300 hover:text-white transition-colors"
+              >
+                <FileDown className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Interactive Seekbar */}
+          <div className="space-y-2">
+            <input
+              type="range"
+              aria-label="Seek playback position"
+              min={0}
+              max={safeDuration}
+              step={0.5}
+              value={clampedTime}
+              onChange={(e) => onSeek(Number(e.target.value))}
+              className="obsidian-slider w-full h-4"
+              style={{
+                backgroundImage: `linear-gradient(to right, var(--accent-color) ${progressPct}%, rgba(255,255,255,0.16) ${progressPct}%)`,
+                backgroundSize: '100% 4px',
+                backgroundRepeat: 'no-repeat',
+                backgroundPosition: 'center',
+              }}
+            />
+            <div className="flex items-center justify-between font-mono-tabular text-xs text-[#A1A1AA]">
+              <span>{formatTime(clampedTime)}</span>
+              <span>-{formatTime(remaining)}</span>
+            </div>
+          </div>
+
+          {/* Primary Transport Controls with -10s / +10s Skip Controls */}
+          <div className="flex items-center justify-between max-w-md mx-auto gap-1">
+            <button
+              type="button"
+              onClick={onToggleShuffle}
+              aria-label={shuffle ? 'Disable shuffle' : 'Enable shuffle'}
+              aria-pressed={shuffle}
+              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full transition-colors ${
+                shuffle ? 'text-[var(--accent-color)]' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Shuffle className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onPrev}
+              aria-label="Previous track"
+              className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-full text-zinc-200 hover:text-white hover:bg-white/5 transition-colors"
+            >
+              <SkipBack className="w-5 h-5 fill-current" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSkipRelative(-skipInterval)}
+              aria-label={`Rewind ${skipInterval} seconds`}
+              className="min-w-[44px] min-h-[44px] flex flex-col items-center justify-center rounded-full text-zinc-200 hover:text-white hover:bg-white/5 transition-colors"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span className="font-mono-tabular text-[10px] leading-none mt-0.5">
+                -{skipInterval}s
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onTogglePlay}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
+              className="w-16 h-16 rounded-full bg-[#FAFAFA] text-[#09090B] hover:scale-105 active:scale-95 flex items-center justify-center shadow-xl transition-transform shrink-0"
+            >
+              {isBuffering ? (
+                <Loader2 className="w-6 h-6 animate-spin" />
+              ) : isPlaying ? (
+                <Pause className="w-6 h-6 fill-current" />
+              ) : (
+                <Play className="w-6 h-6 fill-current ml-0.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSkipRelative(skipInterval)}
+              aria-label={`Forward ${skipInterval} seconds`}
+              className="min-w-[44px] min-h-[44px] flex flex-col items-center justify-center rounded-full text-zinc-200 hover:text-white hover:bg-white/5 transition-colors"
+            >
+              <RotateCw className="w-4 h-4" />
+              <span className="font-mono-tabular text-[10px] leading-none mt-0.5">
+                +{skipInterval}s
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onNext}
+              aria-label="Next track"
+              className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-full text-zinc-200 hover:text-white hover:bg-white/5 transition-colors"
+            >
+              <SkipForward className="w-5 h-5 fill-current" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onCycleRepeat}
+              aria-label={`Repeat mode: ${repeatMode}`}
+              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full transition-colors ${
+                repeatMode !== 'off'
+                  ? 'text-[var(--accent-color)]'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              {repeatMode === 'one' ? (
+                <Repeat1 className="w-4 h-4" />
+              ) : (
+                <Repeat className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+
+          {/* Bottom Utility Drawer Toggles: Lyrics + Speed/Quality + Equalizer */}
+          <div className="flex items-center justify-center gap-2.5 pt-1 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setShowLyrics((prev) => !prev)}
+              aria-expanded={showLyrics}
+              className={`min-h-[38px] px-4 py-1.5 rounded-full text-xs font-medium inline-flex items-center gap-2 transition-colors ${
+                showLyrics
+                  ? 'bg-[var(--accent-color)] text-zinc-950 font-semibold'
+                  : 'glass-surface text-zinc-200 hover:text-white'
+              }`}
+            >
+              <MessageSquareQuote className="w-3.5 h-3.5" />
+              <span>{showLyrics ? 'Hide Lyrics' : 'Lyrics'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAudioSettings((prev) => !prev)}
+              aria-expanded={showAudioSettings}
+              className="min-h-[38px] px-4 py-1.5 rounded-full glass-surface text-xs font-medium text-zinc-200 hover:text-white inline-flex items-center gap-2 transition-colors font-mono-tabular"
+            >
+              <span>{playbackSpeed}x</span>
+              <span aria-hidden="true">·</span>
+              <span className="capitalize">{audioQuality}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenSettings();
+              }}
+              className="min-h-[38px] px-4 py-1.5 rounded-full glass-surface text-xs font-medium text-zinc-200 hover:text-white inline-flex items-center gap-2 transition-colors"
+            >
+              <Settings2 className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+              <span>EQ &amp; Settings</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Audio Quality & Playback Speed Selector Modal Sheet */}
+      {showAudioSettings && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
+          onClick={() => setShowAudioSettings(false)}
+        >
+          <div
+            role="dialog"
+            aria-label="Audio quality and playback speed settings"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl glass-surface bg-zinc-950/95 p-6 space-y-6 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-[#FAFAFA]">Playback &amp; Audio</h3>
+              <button
+                type="button"
+                onClick={() => setShowAudioSettings(false)}
+                className="text-xs font-medium text-[var(--accent-color)] min-h-[36px] px-2"
+              >
+                Done
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              <p className="text-xs font-medium text-[#A1A1AA]">Playback Speed</p>
+              <div className="grid grid-cols-5 gap-2">
+                {PLAYBACK_SPEEDS.map((spd) => {
+                  const active = playbackSpeed === spd;
+                  return (
+                    <button
+                      key={spd}
+                      type="button"
+                      onClick={() => onChangeSpeed(spd)}
+                      className={`min-h-[40px] rounded-xl text-xs font-mono-tabular font-medium transition-colors ${
+                        active
+                          ? 'bg-[var(--accent-color)] text-zinc-950 font-semibold'
+                          : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hairline-border'
+                      }`}
+                    >
+                      {spd}x
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <p className="text-xs font-medium text-[#A1A1AA]">Stream Audio Quality</p>
+              <div className="space-y-2">
+                {QUALITY_OPTIONS.map((opt) => {
+                  const active = audioQuality === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => onChangeQuality(opt.value)}
+                      className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl text-left transition-colors ${
+                        active
+                          ? 'bg-zinc-800/90 border border-[var(--accent-color)]'
+                          : 'bg-zinc-900/80 hover:bg-zinc-900 hairline-border'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-sm font-medium text-[#FAFAFA]">{opt.label}</p>
+                        <p className="text-xs text-[#A1A1AA]">{opt.detail}</p>
+                      </div>
+                      {active && (
+                        <Check className="w-4 h-4 text-[var(--accent-color)] shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

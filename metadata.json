@@ -1,0 +1,6 @@
+{
+  "name": "SA Play",
+  "description": "SA Play — Minimalist global music streaming, dual-engine discovery, synced lyrics, and offline playback. Built by Shihab (ExCMHSIAN-25).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
