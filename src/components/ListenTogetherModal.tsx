@@ -1,5 +1,10 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { Check, Copy, LogOut, Radio, Users, X } from 'lucide-react';
+import { Check, Copy, KeyRound, LogOut, Radio, Users, X } from 'lucide-react';
+import {
+  generateFriendPin,
+  isValidListenPin,
+  sanitizeListenPin,
+} from '../utils/musicLogic';
 
 interface ListenTogetherModalProps {
   isOpen: boolean;
@@ -7,9 +12,13 @@ interface ListenTogetherModalProps {
   role: 'host' | 'guest' | null;
   status: 'idle' | 'connecting' | 'connected' | 'local-only';
   peers: string[];
+  hostPin: string;
+  requireHostPin: boolean;
+  onUpdateHostPin: (pin: string) => void;
+  onToggleRequireHostPin: (require: boolean) => void;
   onClose: () => void;
-  onHostRoom: () => void;
-  onJoinRoom: (code: string) => void;
+  onHostRoom: (pinOverride?: string) => void;
+  onJoinRoom: (code: string, pin?: string) => void;
   onLeaveRoom: () => void;
 }
 
@@ -19,12 +28,17 @@ export function ListenTogetherModal({
   role,
   status,
   peers,
+  hostPin,
+  requireHostPin,
+  onUpdateHostPin,
+  onToggleRequireHostPin,
   onClose,
   onHostRoom,
   onJoinRoom,
   onLeaveRoom,
 }: ListenTogetherModalProps) {
   const [joinCode, setJoinCode] = useState('');
+  const [joinPin, setJoinPin] = useState('');
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -43,7 +57,9 @@ export function ListenTogetherModal({
 
   const handleCopyCode = () => {
     if (!roomCode) return;
-    navigator.clipboard?.writeText(roomCode).catch(() => {});
+    const pinSuffix =
+      requireHostPin && isValidListenPin(hostPin) ? ` | PIN: ${hostPin}` : '';
+    navigator.clipboard?.writeText(`${roomCode}${pinSuffix}`).catch(() => {});
     setCopied(true);
     window.setTimeout(() => setCopied(false), 2000);
   };
@@ -52,8 +68,9 @@ export function ListenTogetherModal({
     e.preventDefault();
     const cleaned = joinCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
     if (cleaned.length >= 4) {
-      onJoinRoom(cleaned);
+      onJoinRoom(cleaned, sanitizeListenPin(joinPin));
       setJoinCode('');
+      setJoinPin('');
     }
   };
 
@@ -111,12 +128,19 @@ export function ListenTogetherModal({
               </div>
 
               <div className="flex items-center justify-between gap-3">
-                <span
-                  aria-label={`Room code ${roomCode}`}
-                  className="font-mono-tabular text-2xl font-bold tracking-[0.22em] text-[#FAFAFA]"
-                >
-                  {roomCode}
-                </span>
+                <div>
+                  <span
+                    aria-label={`Room code ${roomCode}`}
+                    className="font-mono-tabular text-2xl font-bold tracking-[0.22em] text-[#FAFAFA]"
+                  >
+                    {roomCode}
+                  </span>
+                  {role === 'host' && requireHostPin && isValidListenPin(hostPin) && (
+                    <p className="text-xs font-mono-tabular text-[var(--accent-color)] mt-0.5">
+                      Friend PIN: {hostPin}
+                    </p>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={handleCopyCode}
@@ -166,9 +190,61 @@ export function ListenTogetherModal({
           </div>
         ) : (
           <div className="space-y-4">
+            <div className="rounded-2xl bg-zinc-900/70 hairline-border p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-zinc-200 inline-flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+                  <span>Room Friend PIN (Optional)</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateHostPin(generateFriendPin(4));
+                    onToggleRequireHostPin(true);
+                  }}
+                  className="text-[11px] font-medium text-[var(--accent-color)] hover:underline"
+                >
+                  Generate PIN
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={hostPin}
+                  onChange={(e) => onUpdateHostPin(sanitizeListenPin(e.target.value))}
+                  placeholder="4–6 digit PIN"
+                  aria-label="Host Friend PIN"
+                  className="flex-1 h-9 px-3 rounded-xl bg-zinc-950 hairline-border font-mono-tabular text-xs tracking-[0.2em] text-[#FAFAFA] placeholder:text-zinc-500 placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-[var(--accent-color)]"
+                />
+                <button
+                  type="button"
+                  onClick={() => onToggleRequireHostPin(!requireHostPin)}
+                  aria-pressed={requireHostPin}
+                  className={`h-9 px-3 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
+                    requireHostPin
+                      ? 'bg-[var(--accent-color)] text-zinc-950'
+                      : 'bg-zinc-800 text-zinc-300'
+                  }`}
+                >
+                  {requireHostPin ? 'PIN On' : 'PIN Off'}
+                </button>
+              </div>
+            </div>
+
             <button
               type="button"
-              onClick={onHostRoom}
+              onClick={() => {
+                const pin =
+                  requireHostPin && !isValidListenPin(hostPin)
+                    ? generateFriendPin(4)
+                    : hostPin;
+                if (requireHostPin && !isValidListenPin(hostPin)) {
+                  onUpdateHostPin(pin);
+                }
+                onHostRoom(requireHostPin ? pin : '');
+              }}
               className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-[var(--accent-color)] text-zinc-950 text-sm font-semibold inline-flex items-center justify-center gap-2 hover:opacity-95 transition-opacity"
             >
               <Radio className="w-4 h-4" />
@@ -181,24 +257,36 @@ export function ListenTogetherModal({
               <span className="h-px flex-1 bg-white/[0.08]" />
             </div>
 
-            <form onSubmit={handleJoinSubmit} className="flex items-center gap-2">
-              <input
-                type="text"
-                maxLength={8}
-                value={joinCode}
-                onChange={(e) =>
-                  setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
-                }
-                placeholder="8-CHAR CODE"
-                aria-label="Enter 8-character room code"
-                className="flex-1 h-11 px-4 rounded-2xl bg-zinc-900 hairline-border font-mono-tabular text-sm tracking-[0.18em] uppercase text-[#FAFAFA] placeholder:text-zinc-500 placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-[var(--accent-color)]"
-              />
+            <form onSubmit={handleJoinSubmit} className="space-y-2">
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={8}
+                  value={joinCode}
+                  onChange={(e) =>
+                    setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
+                  }
+                  placeholder="8-CHAR CODE"
+                  aria-label="Enter 8-character room code"
+                  className="flex-1 h-11 px-4 rounded-2xl bg-zinc-900 hairline-border font-mono-tabular text-sm tracking-[0.18em] uppercase text-[#FAFAFA] placeholder:text-zinc-500 placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-[var(--accent-color)]"
+                />
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={joinPin}
+                  onChange={(e) => setJoinPin(sanitizeListenPin(e.target.value))}
+                  placeholder="PIN"
+                  aria-label="Friend room PIN if required"
+                  className="w-24 h-11 px-3 rounded-2xl bg-zinc-900 hairline-border font-mono-tabular text-sm tracking-[0.18em] text-[#FAFAFA] placeholder:text-zinc-500 placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-[var(--accent-color)]"
+                />
+              </div>
               <button
                 type="submit"
                 disabled={joinCode.trim().length < 4}
-                className="h-11 px-5 rounded-2xl glass-surface hover:bg-zinc-800 text-xs font-semibold text-[#FAFAFA] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
+                className="w-full h-11 px-5 rounded-2xl glass-surface hover:bg-zinc-800 text-xs font-semibold text-[#FAFAFA] disabled:opacity-40 transition-colors whitespace-nowrap"
               >
-                Join
+                Join Friend Room
               </button>
             </form>
           </div>

@@ -1,9 +1,17 @@
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ChevronRight,
   Disc3,
+  DownloadCloud,
+  Heart,
+  Infinity as InfinityIcon,
+  ListMusic,
+  ListPlus,
+  Loader2,
   Pause,
   Play,
+  Plus,
   Radio,
   RefreshCw,
   Shuffle,
@@ -14,9 +22,10 @@ import type {
   HomeCommunityPlaylist,
   MoodFilter,
   OfflineTrackRecord,
+  Playlist,
   Track,
 } from '../types/music';
-import { getGreeting, MOOD_FILTERS } from '../utils/musicLogic';
+import { formatTime, getGreeting, MOOD_FILTERS } from '../utils/musicLogic';
 import { ArtworkImage } from './ArtworkImage';
 import { DownloadActionButton } from './DownloadActionButton';
 
@@ -24,12 +33,16 @@ interface ExploreViewProps {
   selectedMood: MoodFilter;
   onSelectMood: (mood: MoodFilter) => void;
   shelves: ExploreShelvesData;
+  userPlaylists: Playlist[];
+  unlimitedTracks: Track[];
+  isLoadingUnlimited: boolean;
   isLoading: boolean;
   errorMessage: string | null;
   onRetry: () => void;
   onRefreshMix: () => void;
   currentTrackId: string | null;
   isPlaying: boolean;
+  likedIds: Set<string>;
   offlineMap: Map<string, OfflineTrackRecord>;
   downloadingIds: Set<string>;
   downloadProgressMap: Map<string, number>;
@@ -37,7 +50,13 @@ interface ExploreViewProps {
   onPlayVideo: (track: Track, list: Track[]) => void;
   onShuffleSpeedDial: () => void;
   onPlayCommunityPlaylist: (playlist: HomeCommunityPlaylist) => void;
+  onDownloadPlaylistTracks: (tracks: Track[], label: string) => void;
+  onCreatePlaylist: (name: string) => void;
+  onOpenLibraryPlaylists: () => void;
+  onLoadMoreUnlimited: () => void;
   onSelectMoodGenreCard: (query: string) => void;
+  onToggleLike: (track: Track) => void;
+  onAddToPlaylist: (track: Track) => void;
   onDownload: (track: Track) => void;
   onRemoveDownload: (trackId: string) => void;
 }
@@ -179,12 +198,16 @@ export function ExploreView({
   selectedMood,
   onSelectMood,
   shelves,
+  userPlaylists,
+  unlimitedTracks,
+  isLoadingUnlimited,
   isLoading,
   errorMessage,
   onRetry,
   onRefreshMix,
   currentTrackId,
   isPlaying,
+  likedIds,
   offlineMap,
   downloadingIds,
   downloadProgressMap,
@@ -192,16 +215,52 @@ export function ExploreView({
   onPlayVideo,
   onShuffleSpeedDial,
   onPlayCommunityPlaylist,
+  onDownloadPlaylistTracks,
+  onCreatePlaylist,
+  onOpenLibraryPlaylists,
+  onLoadMoreUnlimited,
   onSelectMoodGenreCard,
+  onToggleLike,
+  onAddToPlaylist,
   onDownload,
   onRemoveDownload,
 }: ExploreViewProps) {
+  const [showCreatePlaylist, setShowCreatePlaylist] = useState(false);
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreRef = useRef(onLoadMoreUnlimited);
+  loadMoreRef.current = onLoadMoreUnlimited;
+
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          loadMoreRef.current();
+        }
+      },
+      { rootMargin: '260px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [unlimitedTracks.length, isLoading]);
+
   const greeting = getGreeting(new Date().getHours());
   const totalTracks =
     shelves.speedDial.length +
     shelves.trendingPlaylists.length +
     shelves.workoutCardio.length +
     shelves.classicHits.length;
+
+  const handleCreatePlaylistSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = newPlaylistName.trim();
+    if (!trimmed) return;
+    onCreatePlaylist(trimmed);
+    setNewPlaylistName('');
+    setShowCreatePlaylist(false);
+  };
 
   return (
     <div className="space-y-8 pb-6">
@@ -386,7 +445,139 @@ export function ExploreView({
             )}
           </section>
 
-          {/* 2. Trending Community Playlists */}
+          {/* 2. Your Playlists (Quick Create, Play & Background Sync Offline) */}
+          <section aria-labelledby="your-playlists-heading" className="space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2
+                  id="your-playlists-heading"
+                  className="text-lg font-semibold tracking-tight text-[#FAFAFA]"
+                >
+                  Your Playlists
+                </h2>
+                <p className="text-[11px] text-[#A1A1AA] truncate">
+                  Create custom playlists &amp; sync them offline in the background
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowCreatePlaylist((prev) => !prev)}
+                  className="min-h-[34px] px-3 py-1 rounded-full bg-[var(--accent-color)] text-zinc-950 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>New Playlist</span>
+                </button>
+                {userPlaylists.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onOpenLibraryPlaylists}
+                    className="min-h-[34px] px-3 py-1 rounded-full material-surface text-xs text-zinc-200 hover:text-white whitespace-nowrap"
+                  >
+                    Manage
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {showCreatePlaylist && (
+              <form onSubmit={handleCreatePlaylistSubmit} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={newPlaylistName}
+                  onChange={(e) => setNewPlaylistName(e.target.value)}
+                  placeholder="Name your playlist (e.g. Late Night Vibes)…"
+                  aria-label="New home playlist name"
+                  autoFocus
+                  className="flex-1 h-10 px-4 rounded-2xl material-surface text-sm text-[#FAFAFA] placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[var(--accent-color)]"
+                />
+                <button
+                  type="submit"
+                  disabled={!newPlaylistName.trim()}
+                  className="h-10 px-4 rounded-2xl bg-[var(--accent-color)] text-zinc-950 text-xs font-semibold disabled:opacity-40 whitespace-nowrap"
+                >
+                  Create
+                </button>
+              </form>
+            )}
+
+            {userPlaylists.length > 0 ? (
+              <div className="flex gap-3.5 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1">
+                {userPlaylists.map((pl) => {
+                  const cover = pl.tracks[0]?.thumbnail || '';
+                  return (
+                    <div
+                      key={pl.id}
+                      className="w-56 shrink-0 snap-start rounded-2xl material-surface p-3 space-y-2.5"
+                    >
+                      <div className="flex items-center gap-3">
+                        {cover ? (
+                          <ArtworkImage
+                            src={cover}
+                            alt={`${pl.name} cover`}
+                            className="w-12 h-12 rounded-xl shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-xl bg-zinc-900 hairline-border flex items-center justify-center text-zinc-400 shrink-0">
+                            <ListMusic className="w-5 h-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-[#FAFAFA] truncate">{pl.name}</p>
+                          <p className="text-[11px] text-[#A1A1AA] font-mono-tabular">
+                            {pl.tracks.length} {pl.tracks.length === 1 ? 'track' : 'tracks'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={pl.tracks.length === 0}
+                          onClick={() => pl.tracks[0] && onPlayTrack(pl.tracks[0], pl.tracks)}
+                          className="flex-1 min-h-[32px] px-2.5 rounded-xl bg-[var(--accent-color)] text-zinc-950 text-[11px] font-semibold inline-flex items-center justify-center gap-1 disabled:opacity-40 whitespace-nowrap"
+                        >
+                          <Play className="w-3 h-3 fill-current" />
+                          <span>Play</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pl.tracks.length === 0}
+                          onClick={() => onDownloadPlaylistTracks(pl.tracks, pl.name)}
+                          aria-label={`Sync playlist ${pl.name} offline`}
+                          className="min-h-[32px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-[11px] font-medium text-white inline-flex items-center gap-1 disabled:opacity-40 whitespace-nowrap"
+                        >
+                          <DownloadCloud className="w-3 h-3 text-[var(--accent-color)]" />
+                          <span>Sync</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              !showCreatePlaylist && (
+                <div className="rounded-2xl material-surface px-4 py-3.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <ListMusic className="w-4 h-4 text-[var(--accent-color)] shrink-0" />
+                    <p className="text-xs text-zinc-300 truncate">
+                      No custom playlists yet — create one to save &amp; sync mixes offline.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowCreatePlaylist(true)}
+                    className="min-h-[32px] px-3 rounded-full bg-white/10 hover:bg-white/15 text-xs font-medium text-white whitespace-nowrap shrink-0"
+                  >
+                    Create First
+                  </button>
+                </div>
+              )
+            )}
+          </section>
+
+          {/* 3. Trending Community Playlists (Expanded 8 Playlists + Batch Sync) */}
           {(isLoading || shelves.trendingPlaylists.length > 0) && (
             <section aria-labelledby="community-playlists-heading" className="space-y-3.5">
               <div className="flex items-center justify-between gap-2">
@@ -398,7 +589,7 @@ export function ExploreView({
                     Trending Community Playlists
                   </h2>
                   <p className="text-[11px] text-[#A1A1AA]">
-                    Multi-artist playlists tailored by region &amp; mood
+                    Curated multi-artist playlists with one-tap background offline sync
                   </p>
                 </div>
                 <Disc3 className="w-4 h-4 text-[var(--accent-color)] shrink-0" />
@@ -416,42 +607,54 @@ export function ExploreView({
               ) : (
                 <div className="flex gap-4 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1">
                   {shelves.trendingPlaylists.map((playlist) => (
-                    <button
-                      key={playlist.id}
-                      type="button"
-                      onClick={() => onPlayCommunityPlaylist(playlist)}
-                      aria-label={`Play playlist ${playlist.title}`}
-                      className="group w-44 sm:w-52 shrink-0 snap-start text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)] rounded-2xl"
-                    >
-                      <div className="relative w-44 h-44 sm:w-52 sm:h-52 rounded-2xl overflow-hidden hairline-border bg-zinc-900">
-                        <ArtworkImage
-                          src={playlist.coverArt}
-                          alt={`${playlist.title} playlist cover`}
-                          className="w-full h-full"
-                          imgClassName="group-hover:scale-105"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
-                        <span className="absolute bottom-3 right-3 w-10 h-10 rounded-full bg-[var(--accent-color)] text-zinc-950 flex items-center justify-center shadow-lg opacity-90 group-hover:scale-105 transition-transform">
-                          <Play className="w-4 h-4 fill-current ml-0.5" />
-                        </span>
-                        <div className="absolute bottom-3 left-3 right-14">
-                          <p className="text-[10px] font-mono-tabular uppercase tracking-wider text-zinc-300">
-                            {playlist.tracks.length} tracks
-                          </p>
+                    <div key={playlist.id} className="group relative w-44 sm:w-52 shrink-0 snap-start">
+                      <button
+                        type="button"
+                        onClick={() => onPlayCommunityPlaylist(playlist)}
+                        aria-label={`Play playlist ${playlist.title}`}
+                        className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)] rounded-2xl"
+                      >
+                        <div className="relative w-44 h-44 sm:w-52 sm:h-52 rounded-2xl overflow-hidden hairline-border bg-zinc-900">
+                          <ArtworkImage
+                            src={playlist.coverArt}
+                            alt={`${playlist.title} playlist cover`}
+                            className="w-full h-full"
+                            imgClassName="group-hover:scale-105"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
+                          <span className="absolute bottom-3 right-3 w-10 h-10 rounded-full bg-[var(--accent-color)] text-zinc-950 flex items-center justify-center shadow-lg opacity-90 group-hover:scale-105 transition-transform">
+                            <Play className="w-4 h-4 fill-current ml-0.5" />
+                          </span>
+                          <div className="absolute bottom-3 left-3 right-14">
+                            <p className="text-[10px] font-mono-tabular uppercase tracking-wider text-zinc-300">
+                              {playlist.tracks.length} tracks
+                            </p>
+                          </div>
                         </div>
-                      </div>
-                      <p className="mt-2 text-sm font-semibold text-[#FAFAFA] truncate">
-                        {playlist.title}
-                      </p>
-                      <p className="text-xs text-[#A1A1AA] truncate">{playlist.subtitle}</p>
-                    </button>
+                        <p className="mt-2 text-sm font-semibold text-[#FAFAFA] truncate">
+                          {playlist.title}
+                        </p>
+                        <p className="text-xs text-[#A1A1AA] truncate">{playlist.subtitle}</p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onDownloadPlaylistTracks(playlist.tracks, playlist.title)}
+                        aria-label={`Sync playlist ${playlist.title} offline`}
+                        title="Sync playlist offline in background"
+                        className="absolute top-2.5 right-2.5 z-10 h-8 px-2.5 rounded-full bg-black/65 backdrop-blur-md text-[10px] font-medium text-white hover:bg-[var(--accent-color)] hover:text-zinc-950 inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                      >
+                        <DownloadCloud className="w-3 h-3" />
+                        <span>Sync</span>
+                      </button>
+                    </div>
                   ))}
                 </div>
               )}
             </section>
           )}
 
-          {/* 3. New Music Videos (16:9 Stage Cards) */}
+          {/* 4. New Music Videos (Real Video Stage Cards) */}
           {(isLoading || shelves.newMusicVideos.length > 0) && (
             <section aria-labelledby="music-videos-heading" className="space-y-3.5">
               <div className="flex items-center justify-between gap-2">
@@ -463,7 +666,7 @@ export function ExploreView({
                     New Music Videos
                   </h2>
                   <p className="text-[11px] text-[#A1A1AA]">
-                    Tap any video to launch synced Video Mode
+                    Official HD music videos · Tap to watch in real Video Stage
                   </p>
                 </div>
                 <Video className="w-4 h-4 text-[var(--accent-color)] shrink-0" />
@@ -507,7 +710,7 @@ export function ExploreView({
                             <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/25" />
                             <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-[10px] font-medium text-white inline-flex items-center gap-1">
                               <Video className="w-3 h-3 text-[var(--accent-color)]" />
-                              <span>Video</span>
+                              <span>{videoTrack.directVideoUrl ? 'HD Video' : 'Video'}</span>
                             </span>
                             <span className="absolute inset-0 flex items-center justify-center">
                               <span className="w-11 h-11 rounded-full bg-black/70 backdrop-blur-md text-white flex items-center justify-center border border-white/20 group-hover:bg-[var(--accent-color)] group-hover:text-zinc-950 transition-colors">
@@ -545,7 +748,7 @@ export function ExploreView({
             </section>
           )}
 
-          {/* 4. Moods & Genres (2-Column Grid Cards) */}
+          {/* 5. Moods & Genres (2-Column Grid Cards) */}
           <section aria-labelledby="moods-genres-heading" className="space-y-3.5">
             <div>
               <h2
@@ -574,7 +777,41 @@ export function ExploreView({
             </div>
           </section>
 
-          {/* 5. Workout & Cardio */}
+          {/* 6. Bangla & Indie Spotlight */}
+          <HorizontalTrackShelf
+            id="bangla-spotlight-heading"
+            title="Bangla &amp; Indie Spotlight"
+            subtitle="Meghdol, Odd Signature, Coke Studio Bangla &amp; Shironamhin"
+            tracks={shelves.banglaSpotlight}
+            isLoading={isLoading}
+            currentTrackId={currentTrackId}
+            isPlaying={isPlaying}
+            offlineMap={offlineMap}
+            downloadingIds={downloadingIds}
+            downloadProgressMap={downloadProgressMap}
+            onPlayTrack={onPlayTrack}
+            onDownload={onDownload}
+            onRemoveDownload={onRemoveDownload}
+          />
+
+          {/* 7. Hindi, Urdu & Sufi Hits */}
+          <HorizontalTrackShelf
+            id="hindi-sufi-heading"
+            title="Hindi, Urdu &amp; Sufi Hits"
+            subtitle="Arijit Singh, Atif Aslam, Pritam &amp; Coke Studio Pakistan"
+            tracks={shelves.hindiSufiHits}
+            isLoading={isLoading}
+            currentTrackId={currentTrackId}
+            isPlaying={isPlaying}
+            offlineMap={offlineMap}
+            downloadingIds={downloadingIds}
+            downloadProgressMap={downloadProgressMap}
+            onPlayTrack={onPlayTrack}
+            onDownload={onDownload}
+            onRemoveDownload={onRemoveDownload}
+          />
+
+          {/* 8. Workout & Cardio */}
           <HorizontalTrackShelf
             id="workout-cardio-heading"
             title="Workout &amp; Cardio"
@@ -591,7 +828,7 @@ export function ExploreView({
             onRemoveDownload={onRemoveDownload}
           />
 
-          {/* 6. Classic & Evergreen Hits */}
+          {/* 9. Classic & Evergreen Hits */}
           <HorizontalTrackShelf
             id="classic-hits-heading"
             title="Classic &amp; Evergreen Hits"
@@ -607,6 +844,145 @@ export function ExploreView({
             onDownload={onDownload}
             onRemoveDownload={onRemoveDownload}
           />
+
+          {/* 10. Unlimited Suggestions (Infinite Scroll Feed) */}
+          <section aria-labelledby="unlimited-suggestions-heading" className="space-y-4 pt-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2
+                  id="unlimited-suggestions-heading"
+                  className="text-lg font-semibold tracking-tight text-[#FAFAFA] inline-flex items-center gap-2"
+                >
+                  <InfinityIcon className="w-4 h-4 text-[var(--accent-color)]" />
+                  <span>Unlimited Suggestions</span>
+                </h2>
+                <p className="text-[11px] text-[#A1A1AA]">
+                  Continuous non-repeating tracks across artists &amp; languages ({unlimitedTracks.length} loaded)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onLoadMoreUnlimited}
+                disabled={isLoadingUnlimited}
+                className="min-h-[34px] px-3.5 py-1 rounded-full material-surface hover:brightness-110 text-xs font-medium text-[#FAFAFA] inline-flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {isLoadingUnlimited ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-color)]" />
+                    <span>Loading…</span>
+                  </>
+                ) : (
+                  <span>Load More</span>
+                )}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {unlimitedTracks.map((track) => {
+                const active = currentTrackId === track.id;
+                const liked = likedIds.has(track.id);
+                return (
+                  <div
+                    key={track.id}
+                    className={`flex items-center gap-3 p-2.5 rounded-2xl material-surface transition-all ${
+                      active ? 'ring-1 ring-[var(--accent-color)]' : ''
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onPlayTrack(track, unlimitedTracks)}
+                      aria-label={`Play ${track.title} by ${track.artist}`}
+                      className="flex items-center gap-3 flex-1 min-w-0 text-left"
+                    >
+                      <div className="relative w-12 h-12 rounded-xl overflow-hidden bg-zinc-900 shrink-0">
+                        <ArtworkImage
+                          src={track.thumbnail}
+                          alt={`${track.title} cover`}
+                          className="w-full h-full"
+                        />
+                        {active && (
+                          <span className="absolute inset-0 bg-black/55 flex items-center justify-center text-[var(--accent-color)]">
+                            {isPlaying ? (
+                              <Pause className="w-4 h-4 fill-current" />
+                            ) : (
+                              <Play className="w-4 h-4 fill-current" />
+                            )}
+                          </span>
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`text-sm font-medium truncate ${
+                            active ? 'text-[var(--accent-color)]' : 'text-[#FAFAFA]'
+                          }`}
+                        >
+                          {track.title}
+                        </p>
+                        <p className="text-xs text-[#A1A1AA] truncate">
+                          {track.artist} · {formatTime(track.duration)}
+                        </p>
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onToggleLike(track)}
+                        aria-label={liked ? `Unlike ${track.title}` : `Like ${track.title}`}
+                        className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+                      >
+                        <Heart
+                          className={`w-3.5 h-3.5 ${
+                            liked ? 'fill-[var(--accent-color)] text-[var(--accent-color)]' : ''
+                          }`}
+                        />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onAddToPlaylist(track)}
+                        aria-label={`Add ${track.title} to playlist`}
+                        className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+                      >
+                        <ListPlus className="w-3.5 h-3.5" />
+                      </button>
+
+                      <DownloadActionButton
+                        trackTitle={track.title}
+                        isDownloaded={offlineMap.has(track.id)}
+                        isDownloading={downloadingIds.has(track.id)}
+                        progress={downloadProgressMap.get(track.id)}
+                        variant="compact-icon"
+                        onDownload={() => onDownload(track)}
+                        onRemoveDownload={() => onRemoveDownload(track.id)}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div ref={sentinelRef} className="pt-1 flex justify-center">
+              <button
+                type="button"
+                onClick={onLoadMoreUnlimited}
+                disabled={isLoadingUnlimited}
+                className="min-h-[42px] px-6 py-2 rounded-full bg-zinc-900 hover:bg-zinc-800 hairline-border text-xs font-semibold text-[#FAFAFA] inline-flex items-center gap-2 disabled:opacity-50 transition-colors"
+              >
+                {isLoadingUnlimited ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-color)]" />
+                    <span>Fetching fresh tracks…</span>
+                  </>
+                ) : (
+                  <>
+                    <InfinityIcon className="w-4 h-4 text-[var(--accent-color)]" />
+                    <span>Load More Suggestions</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </section>
         </>
       )}
     </div>

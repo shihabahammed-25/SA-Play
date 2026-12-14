@@ -7,12 +7,14 @@ import {
   cleanArtistNameForMatch,
   cleanTrackTitleForMatch,
   decodeHtmlEntities,
+  DEFAULT_USER_SETTINGS,
   detectTrackRegionAndSeedQueries,
   diversifyTracksByArtist,
   EQ_PRESETS,
   extractVideoId,
   formatBytes,
   formatTime,
+  generateFriendPin,
   generateRoomCode,
   getActiveLyricIndex,
   getGreeting,
@@ -23,17 +25,21 @@ import {
   getTrackDedupeKey,
   interleaveNoAdjacentArtist,
   isCrossSourceMatch,
+  isValidListenPin,
   mergeDualEngineTracks,
   normalizeSongTitleForDedupe,
   parseQualityKbps,
   parseSyncedLyrics,
+  pickUnlimitedDiscoveryQueries,
   removeQueueItem,
   reorderQueueItem,
+  sanitizeListenPin,
   selectBestAudioStream,
   selectBestStreamVariant,
   shouldHandleGlobalPlaybackShortcut,
   userOfflineDbName,
   userStorageKey,
+  verifyListenRoomPin,
 } from './musicLogic';
 import type { PipedAudioStream, StreamVariant, Track } from '../types/music';
 
@@ -401,9 +407,10 @@ test('diversifyTracksByArtist and appendSmartRadioTracks block slowed/reverb/rem
     10,
     new Set([getTrackDedupeKey(seed)]),
   );
+  assert.equal(appended[0]?.id, 'seed-1');
   assert.deepEqual(
-    appended.map((t) => t.id),
-    ['seed-1', 'ok-1', 'ok-2'],
+    appended.map((t) => t.id).sort(),
+    ['ok-1', 'ok-2', 'seed-1'],
   );
 });
 
@@ -411,6 +418,33 @@ test('generateRoomCode returns an 8-character uppercase alphanumeric code', () =
   const code = generateRoomCode(8);
   assert.equal(code.length, 8);
   assert.match(code, /^[A-Z0-9]{8}$/);
+});
+
+test('Listen with Friends PIN helpers validate, sanitize, and verify correctly', () => {
+  const pin = generateFriendPin(4);
+  assert.match(pin, /^\d{4}$/);
+  assert.equal(sanitizeListenPin('ab12-34567'), '123456');
+  assert.equal(isValidListenPin('2468'), true);
+  assert.equal(isValidListenPin('123'), false);
+  assert.equal(isValidListenPin('246810'), true);
+
+  assert.equal(verifyListenRoomPin('', ''), true);
+  assert.equal(verifyListenRoomPin('2468', '2468'), true);
+  assert.equal(verifyListenRoomPin('2468', '9999'), false);
+  assert.equal(verifyListenRoomPin('2468', ''), false);
+});
+
+test('pickUnlimitedDiscoveryQueries rotates across pages without empty results', () => {
+  const page0 = pickUnlimitedDiscoveryQueries('All', 0, 3);
+  const page1 = pickUnlimitedDiscoveryQueries('All', 1, 3);
+  const page2 = pickUnlimitedDiscoveryQueries('Relax', 4, 3);
+
+  assert.equal(page0.length, 3);
+  assert.equal(page1.length, 3);
+  assert.equal(page2.length, 3);
+  assert.notDeepEqual(page0, page1);
+  assert.equal(DEFAULT_USER_SETTINGS.autoBackgroundSync, true);
+  assert.equal(DEFAULT_USER_SETTINGS.listenRequirePin, false);
 });
 
 

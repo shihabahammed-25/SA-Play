@@ -1,5 +1,6 @@
 import type {
   DeviceStorageStats,
+  DownloadQueueItem,
   LocalProfilePayload,
   OfflineTrackRecord,
   Track,
@@ -81,6 +82,45 @@ export async function loadLocalProfilePayload(
     });
   } catch {
     return null;
+  }
+}
+
+export async function saveDownloadQueue(
+  profileId: string,
+  queue: DownloadQueueItem[],
+): Promise<void> {
+  const db = await openVaultDb(profileId);
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_META, 'readwrite');
+    tx.objectStore(STORE_META).put(queue, 'download_queue');
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error ?? new Error('Failed to save download queue'));
+    };
+  });
+}
+
+export async function loadDownloadQueue(profileId: string): Promise<DownloadQueueItem[]> {
+  try {
+    const db = await openVaultDb(profileId);
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_META, 'readonly');
+      const req = tx.objectStore(STORE_META).get('download_queue');
+      req.onsuccess = () => {
+        db.close();
+        resolve(Array.isArray(req.result) ? (req.result as DownloadQueueItem[]) : []);
+      };
+      req.onerror = () => {
+        db.close();
+        reject(req.error);
+      };
+    });
+  } catch {
+    return [];
   }
 }
 

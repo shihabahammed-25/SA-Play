@@ -33,6 +33,7 @@ import {
   mergeDualEngineTracks,
   parseQualityKbps,
   parseSyncedLyrics,
+  pickUnlimitedDiscoveryQueries,
   selectBestAudioStream,
   selectBestStreamVariant,
   shuffleArray,
@@ -161,9 +162,11 @@ export interface ResolvedStream {
 }
 
 export interface ResolvedMusicVideo {
-  videoId: string;
-  title: string;
+  videoId?: string;
+  dailymotionId?: string;
   directVideoUrl?: string;
+  title: string;
+  sourceLabel: string;
 }
 
 function mapSaavnSongToTrack(item: SaavnSongItem, mood?: MoodFilter): Track | null {
@@ -456,6 +459,103 @@ export async function searchMusic(
   throw new Error(reasons.join(' · ') || 'No playable tracks returned from either music engine.');
 }
 
+interface ItunesMusicVideoItem {
+  trackId?: number;
+  trackName?: string;
+  artistName?: string;
+  collectionName?: string;
+  previewUrl?: string;
+  artworkUrl100?: string;
+  trackTimeMillis?: number;
+}
+
+interface DailymotionVideoItem {
+  id?: string;
+  title?: string;
+  duration?: number;
+  thumbnail_720_url?: string;
+  'owner.screenname'?: string;
+}
+
+export async function searchItunesMusicVideos(
+  query: string,
+  limit = 8,
+  mood?: MoodFilter,
+): Promise<Track[]> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=musicVideo&limit=${limit}`,
+      { signal: controller.signal },
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as { results?: ItunesMusicVideoItem[] };
+    const results = Array.isArray(data.results) ? data.results : [];
+    return results
+      .filter((item) => item.trackId && item.trackName && item.previewUrl)
+      .map((item): Track => ({
+        id: `itunes_mv_${item.trackId}`,
+        title: decodeHtmlEntities(item.trackName as string),
+        artist: decodeHtmlEntities(item.artistName || 'Official Music Video'),
+        duration:
+          typeof item.trackTimeMillis === 'number' && item.trackTimeMillis > 0
+            ? Math.round(item.trackTimeMillis / 1000)
+            : 210,
+        thumbnail: (item.artworkUrl100 || '').replace('100x100bb', '600x600bb'),
+        source: 'youtube',
+        album: item.collectionName ? decodeHtmlEntities(item.collectionName) : undefined,
+        directVideoUrl: item.previewUrl,
+        isVideo: true,
+        mood: mood && mood !== 'All' ? mood : undefined,
+      }))
+      .slice(0, limit);
+  } catch {
+    return [];
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function searchDailymotionVideos(
+  query: string,
+  limit = 6,
+  mood?: MoodFilter,
+): Promise<Track[]> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(
+      `https://api.dailymotion.com/videos?search=${encodeURIComponent(
+        query,
+      )}&limit=${limit}&fields=id,title,duration,thumbnail_720_url,owner.screenname`,
+      { signal: controller.signal },
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as { list?: DailymotionVideoItem[] };
+    const list = Array.isArray(data.list) ? data.list : [];
+    return list
+      .filter((item) => item.id && item.title)
+      .map((item): Track => ({
+        id: `dm_${item.id}`,
+        dailymotionId: item.id,
+        title: decodeHtmlEntities(item.title as string),
+        artist: decodeHtmlEntities(item['owner.screenname'] || 'Music Video'),
+        duration:
+          typeof item.duration === 'number' && item.duration > 0 ? item.duration : 210,
+        thumbnail: item.thumbnail_720_url || '',
+        source: 'youtube',
+        isVideo: true,
+        mood: mood && mood !== 'All' ? mood : undefined,
+      }))
+      .slice(0, limit);
+  } catch {
+    return [];
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function searchMusicRich(
   query: string,
   sourceMode: MusicSourceMode = 'all',
@@ -465,22 +565,24 @@ export async function searchMusicRich(
     return { tracks: [], videos: [], albums: [], artists: [], sourceLabel: '' };
   }
 
-  const [musicRes, videoRes] = await Promise.allSettled([
+  const [musicRes, itunesVidRes, ytVidRes] = await Promise.allSettled([
     searchMusic(trimmed, sourceMode, 'All'),
+    searchItunesMusicVideos(trimmed, 6, 'All').catch(() => []),
     sourceMode === 'jiosaavn'
       ? Promise.resolve([])
-      : searchYouTubeMusic(`${trimmed} official music video`, 'All', 8, 'videos').catch(() => []),
+      : searchYouTubeMusic(`${trimmed} official music video`, 'All', 6, 'videos').catch(() => []),
   ]);
 
   const rawTracks = musicRes.status === 'fulfilled' ? musicRes.value.tracks : [];
   const sourceLabel = musicRes.status === 'fulfilled' ? musicRes.value.sourceLabel : 'Search';
-  const rawVideos = videoRes.status === 'fulfilled' ? videoRes.value : [];
+  const itunesVideos = itunesVidRes.status === 'fulfilled' ? itunesVidRes.value : [];
+  const ytVideos = ytVidRes.status === 'fulfilled' ? ytVidRes.value : [];
 
-  if (musicRes.status === 'rejected' && rawVideos.length === 0) {
+  if (musicRes.status === 'rejected' && itunesVideos.length === 0 && ytVideos.length === 0) {
     throw musicRes.reason;
   }
 
-  // Deduplicate repeated identical copies returned by dual-engine search (e.g. 6 copies of "Another Love - Tom Odell")
+  // Deduplicate repeated identical copies returned by dual-engine search
   const seenSearchKeys = new Set<string>();
   const tracks: Track[] = [];
   for (const t of rawTracks) {
@@ -524,9 +626,18 @@ export async function searchMusicRich(
     }
   }
 
+  const combinedVideos: Track[] = [];
+  const seenVideoKeys = new Set<string>();
+  for (const v of [...itunesVideos, ...ytVideos]) {
+    const vKey = `${cleanTrackTitleForMatch(v.title).toLowerCase()}::${getPrimaryArtistKey(v.artist)}`;
+    if (seenVideoKeys.has(vKey)) continue;
+    seenVideoKeys.add(vKey);
+    combinedVideos.push(v);
+  }
+
   const fallbackVideos =
-    rawVideos.length > 0
-      ? rawVideos
+    combinedVideos.length > 0
+      ? combinedVideos
       : tracks
           .filter((t) => t.source === 'youtube')
           .slice(0, 6)
@@ -534,7 +645,7 @@ export async function searchMusicRich(
 
   return {
     tracks,
-    videos: fallbackVideos.slice(0, 8),
+    videos: fallbackVideos.slice(0, 10),
     albums: Array.from(albumMap.values()).slice(0, 8),
     artists: Array.from(artistMap.values()).slice(0, 8),
     sourceLabel,
@@ -544,51 +655,88 @@ export async function searchMusicRich(
 export async function resolveMusicVideoForTrack(
   track: Track,
 ): Promise<ResolvedMusicVideo> {
-  let videoId = track.videoId || (track.source === 'youtube' ? track.id : '');
+  const cleanTitle = cleanTrackTitleForMatch(track.title);
+  const cleanArtist = cleanArtistNameForMatch(track.artist);
+  const searchQuery = `${cleanTitle} ${cleanArtist}`.trim();
+
+  let directVideoUrl = track.directVideoUrl;
+  let dailymotionId = track.dailymotionId;
+  let videoId =
+    track.videoId ||
+    (track.source === 'youtube' &&
+    !track.id.startsWith('itunes_mv_') &&
+    !track.id.startsWith('dm_')
+      ? track.id
+      : '');
   let title = track.title;
 
-  if (!videoId) {
-    const cleanTitle = cleanTrackTitleForMatch(track.title);
-    const cleanArtist = cleanArtistNameForMatch(track.artist);
-    const query = `${cleanTitle} ${cleanArtist} official music video`.trim();
-    const ytResults = await searchYouTubeMusic(query, undefined, 4, 'videos').catch(() => []);
-    if (ytResults[0]) {
-      videoId = ytResults[0].videoId || ytResults[0].id;
-      title = ytResults[0].title;
+  // Query missing real video sources in parallel (Direct iTunes HD M4V + Dailymotion + YouTube)
+  const [itunesRes, dmRes, ytRes] = await Promise.allSettled([
+    directVideoUrl
+      ? Promise.resolve<Track[]>([])
+      : searchItunesMusicVideos(searchQuery, 4).catch(() => []),
+    dailymotionId
+      ? Promise.resolve<Track[]>([])
+      : searchDailymotionVideos(searchQuery, 3).catch(() => []),
+    videoId
+      ? Promise.resolve<Track[]>([])
+      : searchYouTubeMusic(`${searchQuery} official music video`, undefined, 3, 'videos').catch(
+          () => [],
+        ),
+  ]);
+
+  if (!directVideoUrl && itunesRes.status === 'fulfilled' && itunesRes.value[0]?.directVideoUrl) {
+    directVideoUrl = itunesRes.value[0].directVideoUrl;
+    if (!title) title = itunesRes.value[0].title;
+  }
+
+  if (!dailymotionId && dmRes.status === 'fulfilled' && dmRes.value[0]?.dailymotionId) {
+    dailymotionId = dmRes.value[0].dailymotionId;
+  }
+
+  if (!videoId && ytRes.status === 'fulfilled' && ytRes.value[0]) {
+    videoId = ytRes.value[0].videoId || ytRes.value[0].id;
+    if (!directVideoUrl) title = ytRes.value[0].title;
+  }
+
+  // Opportunistic Invidious progressive MP4 lookup only when no direct iTunes M4V was found
+  if (videoId && !directVideoUrl) {
+    for (const baseUrl of getOrderedHosts(INVIDIOUS_INSTANCES, failedYoutubeStreamHosts).slice(0, 1)) {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 1800);
+      try {
+        const res = await fetch(`${baseUrl}/api/v1/videos/${encodeURIComponent(videoId)}`, {
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const data = (await res.json()) as InvidiousVideoResponse;
+          const progressive = (data.formatStreams || []).find(
+            (f) => f.url && f.type?.includes('video/mp4'),
+          );
+          if (progressive?.url) {
+            directVideoUrl = progressive.url;
+            break;
+          }
+        }
+      } catch {
+        // Ignore & fall back to Dailymotion / YouTube embed
+      } finally {
+        window.clearTimeout(timer);
+      }
     }
   }
 
-  if (!videoId) {
+  if (!directVideoUrl && !dailymotionId && !videoId) {
     throw new Error(`No music video found for "${track.title}".`);
   }
 
-  // Try resolving a direct MP4 stream from Invidious so native <video> works seamlessly, else use embed
-  let directVideoUrl: string | undefined;
-  for (const baseUrl of getOrderedHosts(INVIDIOUS_INSTANCES, failedYoutubeStreamHosts).slice(0, 2)) {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 3200);
-    try {
-      const res = await fetch(`${baseUrl}/api/v1/videos/${encodeURIComponent(videoId)}`, {
-        signal: controller.signal,
-      });
-      if (res.ok) {
-        const data = (await res.json()) as InvidiousVideoResponse;
-        const progressive = (data.formatStreams || []).find(
-          (f) => f.url && f.type?.includes('video/mp4'),
-        );
-        if (progressive?.url) {
-          directVideoUrl = progressive.url;
-          break;
-        }
-      }
-    } catch {
-      // Ignore & fall back to YouTube embed
-    } finally {
-      window.clearTimeout(timer);
-    }
-  }
+  const sourceLabel = directVideoUrl
+    ? 'Direct HD Video'
+    : dailymotionId
+      ? 'Dailymotion Video'
+      : 'YouTube Embed';
 
-  return { videoId, title, directVideoUrl };
+  return { videoId: videoId || undefined, dailymotionId, directVideoUrl, title, sourceLabel };
 }
 
 const HOME_MOOD_CARDS: HomeMoodGenreCard[] = [
@@ -622,6 +770,29 @@ async function fetchDiverseShelfPool(
   });
 }
 
+async function fetchRealHomeMusicVideos(queries: string[], mood: MoodFilter): Promise<Track[]> {
+  const [itunesResults, dmResults, ytResults] = await Promise.allSettled([
+    Promise.allSettled(queries.slice(0, 2).map((q) => searchItunesMusicVideos(q, 5, mood))),
+    searchDailymotionVideos(`${queries[0]} official music video`, 4, mood),
+    searchYouTubeMusic(`${queries[0]} official music video`, mood, 5, 'videos').catch(() => []),
+  ]);
+
+  const pool: Track[] = [];
+  if (itunesResults.status === 'fulfilled') {
+    for (const item of itunesResults.value) {
+      if (item.status === 'fulfilled') pool.push(...item.value);
+    }
+  }
+  if (dmResults.status === 'fulfilled') {
+    pool.push(...dmResults.value);
+  }
+  if (ytResults.status === 'fulfilled') {
+    pool.push(...ytResults.value);
+  }
+
+  return diversifyTracksByArtist(pool, { maxPerArtist: 1, limit: 10, shuffle: false });
+}
+
 export async function fetchMultiShelfExploreFeed(
   mood: MoodFilter,
   _seedNonce = 0,
@@ -640,13 +811,17 @@ export async function fetchMultiShelfExploreFeed(
     };
 
     const queries = shuffleArray(moodQueryMap[mood]);
-    const [poolA, poolB, videosRes] = await Promise.all([
+    const [poolA, poolB, poolC, videosRes] = await Promise.all([
       fetchDiverseShelfPool(queries.slice(0, 2), 1, 12, mood),
       fetchDiverseShelfPool(queries.slice(2), 1, 12, mood),
-      searchYouTubeMusic(`${mood} music video`, mood, 8, 'videos').catch(() => []),
+      fetchDiverseShelfPool([`${mood} Bangla Hindi`, queries[0]], 1, 10, mood),
+      fetchRealHomeMusicVideos([queries[0], `${mood} music`], mood),
     ]);
 
-    const combined = diversifyTracksByArtist([...poolA, ...poolB], { maxPerArtist: 1, limit: 20 });
+    const combined = diversifyTracksByArtist([...poolA, ...poolB, ...poolC], {
+      maxPerArtist: 1,
+      limit: 24,
+    });
     if (combined.length === 0) {
       throw new Error(`Could not load ${mood} tracks from music sources.`);
     }
@@ -668,15 +843,25 @@ export async function fetchMultiShelfExploreFeed(
         coverArt: poolB[0]?.thumbnail || combined[1]?.thumbnail || '',
         tracks: poolB.slice(0, 10),
       },
-    ];
+      {
+        id: `pl_${mood}_3`,
+        title: `${mood} Late Hours Radio`,
+        subtitle: `${poolC.slice(0, 3).map((t) => cleanArtistNameForMatch(t.artist)).join(', ')}`,
+        curator: 'Auto Radio',
+        coverArt: poolC[0]?.thumbnail || combined[2]?.thumbnail || '',
+        tracks: poolC.slice(0, 10),
+      },
+    ].filter((pl) => pl.tracks.length > 0);
 
     return {
       speedDial: combined.slice(0, 9),
       trendingPlaylists: playlists,
       newMusicVideos: videosRes.slice(0, 8),
       moodsAndGenres: HOME_MOOD_CARDS,
-      workoutCardio: poolA.slice(0, 8),
-      classicHits: poolB.slice(0, 8),
+      banglaSpotlight: poolC.slice(0, 10),
+      hindiSufiHits: poolB.slice(0, 10),
+      workoutCardio: poolA.slice(0, 10),
+      classicHits: poolB.slice(0, 10),
     };
   }
 
@@ -705,22 +890,40 @@ export async function fetchMultiShelfExploreFeed(
   ]).slice(0, 3);
   const workoutQueries = ['High Energy Workout Hits', 'Imagine Dragons'];
   const classicQueries = ['90s Evergreen Hindi Classics', 'Queen Coldplay Classics'];
+  const acousticQueries = shuffleArray(['Anuv Jain', 'Tom Odell', 'Kodaline', 'Lord Huron']).slice(0, 2);
+  const multilingualQueries = shuffleArray(['BTS', 'Bad Bunny', 'Amr Diab', 'Fujii Kaze']).slice(0, 2);
+  const sufiQueries = ['Rahat Fateh Ali Khan', 'Coke Studio Pakistan'];
 
-  const [banglaRes, hindiRes, globalRes, workoutRes, classicRes, videosRes] =
-    await Promise.allSettled([
-      fetchDiverseShelfPool(banglaQueries, 1, 10, 'Relax'),
-      fetchDiverseShelfPool(hindiQueries, 1, 10, 'Romance'),
-      fetchDiverseShelfPool(globalQueries, 1, 12, 'Feel good'),
-      fetchDiverseShelfPool(workoutQueries, 1, 10, 'Workout'),
-      fetchDiverseShelfPool(classicQueries, 1, 10, 'Commute'),
-      searchYouTubeMusic('official music video 2025 2026', 'All', 8, 'videos').catch(() => []),
-    ]);
+  const [
+    banglaRes,
+    hindiRes,
+    globalRes,
+    workoutRes,
+    classicRes,
+    acousticRes,
+    multilingualRes,
+    sufiRes,
+    videosRes,
+  ] = await Promise.allSettled([
+    fetchDiverseShelfPool(banglaQueries, 1, 10, 'Relax'),
+    fetchDiverseShelfPool(hindiQueries, 1, 10, 'Romance'),
+    fetchDiverseShelfPool(globalQueries, 1, 12, 'Feel good'),
+    fetchDiverseShelfPool(workoutQueries, 1, 10, 'Workout'),
+    fetchDiverseShelfPool(classicQueries, 1, 10, 'Commute'),
+    fetchDiverseShelfPool(acousticQueries, 1, 10, 'Sad'),
+    fetchDiverseShelfPool(multilingualQueries, 1, 10, 'Party'),
+    fetchDiverseShelfPool(sufiQueries, 1, 10, 'Focus'),
+    fetchRealHomeMusicVideos(['The Weeknd Blinding Lights', 'Coldplay Hymn for the Weekend'], 'All'),
+  ]);
 
   const banglaTracks = banglaRes.status === 'fulfilled' ? banglaRes.value : [];
   const hindiTracks = hindiRes.status === 'fulfilled' ? hindiRes.value : [];
   const globalTracks = globalRes.status === 'fulfilled' ? globalRes.value : [];
   const workoutCardio = workoutRes.status === 'fulfilled' ? workoutRes.value : [];
   const classicHits = classicRes.status === 'fulfilled' ? classicRes.value : [];
+  const acousticTracks = acousticRes.status === 'fulfilled' ? acousticRes.value : [];
+  const multilingualTracks = multilingualRes.status === 'fulfilled' ? multilingualRes.value : [];
+  const sufiTracks = sufiRes.status === 'fulfilled' ? sufiRes.value : [];
   const newMusicVideos = videosRes.status === 'fulfilled' ? videosRes.value : [];
 
   const allCombined = [
@@ -767,7 +970,7 @@ export async function fetchMultiShelfExploreFeed(
     {
       id: 'cp_south_asia',
       title: 'Soulful Bollywood & Sufi',
-      subtitle: 'Arijit Singh, Atif Aslam, Pritam & Coke Studio',
+      subtitle: 'Arijit Singh, Atif Aslam, Pritam & Vishal Mishra',
       curator: 'Curated Mix',
       coverArt: hindiTracks[0]?.thumbnail || speedDial[1]?.thumbnail || '',
       tracks: hindiTracks,
@@ -796,6 +999,30 @@ export async function fetchMultiShelfExploreFeed(
       coverArt: classicHits[0]?.thumbnail || speedDial[4]?.thumbnail || '',
       tracks: classicHits,
     },
+    {
+      id: 'cp_late_night',
+      title: 'Late Night Acoustic & Sad',
+      subtitle: 'Anuv Jain, Tom Odell, Kodaline & Lord Huron',
+      curator: 'Midnight Club',
+      coverArt: acousticTracks[0]?.thumbnail || speedDial[5]?.thumbnail || '',
+      tracks: acousticTracks,
+    },
+    {
+      id: 'cp_world_vibes',
+      title: 'Arabic, K-Pop & Latin Global',
+      subtitle: 'K-Pop, Latin urban & Tokyo city pop mix',
+      curator: 'World Stage',
+      coverArt: multilingualTracks[0]?.thumbnail || speedDial[6]?.thumbnail || '',
+      tracks: multilingualTracks,
+    },
+    {
+      id: 'cp_sufi_coke',
+      title: 'Sufi & Coke Studio Sessions',
+      subtitle: 'Rahat Fateh Ali Khan & live studio classics',
+      curator: 'Acoustic Heritage',
+      coverArt: sufiTracks[0]?.thumbnail || speedDial[7]?.thumbnail || '',
+      tracks: sufiTracks,
+    },
   ].filter((pl) => pl.tracks.length > 0);
 
   return {
@@ -803,9 +1030,37 @@ export async function fetchMultiShelfExploreFeed(
     trendingPlaylists,
     newMusicVideos: newMusicVideos.slice(0, 8),
     moodsAndGenres: HOME_MOOD_CARDS,
+    banglaSpotlight: banglaTracks.slice(0, 10),
+    hindiSufiHits: hindiTracks.slice(0, 10),
     workoutCardio: workoutCardio.slice(0, 10),
     classicHits: classicHits.slice(0, 10),
   };
+}
+
+export async function fetchUnlimitedExploreBatch(
+  mood: MoodFilter,
+  page: number,
+  seenIds: Set<string>,
+  seenTitleKeys: Set<string>,
+): Promise<Track[]> {
+  const queries = pickUnlimitedDiscoveryQueries(mood, page, 3);
+  const settled = await Promise.allSettled(
+    queries.map((q) => searchMusic(q, 'all', mood).then((r) => r.tracks)),
+  );
+  const pool: Track[] = [];
+  for (const res of settled) {
+    if (res.status === 'fulfilled') {
+      pool.push(...res.value);
+    }
+  }
+  return diversifyTracksByArtist(pool, {
+    maxPerArtist: 1,
+    limit: 15,
+    excludeIds: seenIds,
+    excludeTitles: seenTitleKeys,
+    excludeEdits: true,
+    shuffle: true,
+  });
 }
 
 export async function fetchSmartRadioBatch(

@@ -16,6 +16,7 @@ import type {
   OfflineTrackRecord,
   Playlist,
   Track,
+  DownloadQueueItem,
 } from '../types/music';
 import { formatBytes } from '../utils/musicLogic';
 import { ArtworkImage } from './ArtworkImage';
@@ -28,6 +29,8 @@ interface LibraryViewProps {
   likedTracks: Track[];
   playlists: Playlist[];
   historyTracks: Track[];
+  downloadQueue: DownloadQueueItem[];
+  isSyncingQueue: boolean;
   storageStats?: DeviceStorageStats | null;
   currentTrackId: string | null;
   isPlaying: boolean;
@@ -38,6 +41,8 @@ interface LibraryViewProps {
   onPlayTrack: (track: Track, list: Track[]) => void;
   onToggleLike: (track: Track) => void;
   onDownload: (track: Track) => void;
+  onDownloadPlaylistTracks: (tracks: Track[], label: string) => void;
+  onSyncPendingDownloads: () => void;
   onSaveToDevice: (track: Track) => void;
   onRemoveDownload: (trackId: string) => void;
   onPlayNext: (track: Track) => void;
@@ -57,6 +62,8 @@ export function LibraryView({
   likedTracks,
   playlists,
   historyTracks,
+  downloadQueue,
+  isSyncingQueue,
   storageStats,
   currentTrackId,
   isPlaying,
@@ -67,6 +74,8 @@ export function LibraryView({
   onPlayTrack,
   onToggleLike,
   onDownload,
+  onDownloadPlaylistTracks,
+  onSyncPendingDownloads,
   onSaveToDevice,
   onRemoveDownload,
   onPlayNext,
@@ -80,6 +89,10 @@ export function LibraryView({
 }: LibraryViewProps) {
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [newPlaylistName, setNewPlaylistName] = useState('');
+
+  const pendingQueueCount = downloadQueue.filter(
+    (q) => q.status === 'pending' || q.status === 'downloading' || q.status === 'error',
+  ).length;
 
   const totalBytes = offlineRecords.reduce((acc, rec) => acc + rec.sizeBytes, 0);
   const offlineTracks = offlineRecords.map((rec) => rec.track);
@@ -226,6 +239,21 @@ export function LibraryView({
                       )}%`,
                     }}
                   />
+                </div>
+              )}
+
+              {pendingQueueCount > 0 && (
+                <div className="pt-2 border-t border-white/[0.08] flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-zinc-200">
+                    Background Sync Queue: {pendingQueueCount} pending
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onSyncPendingDownloads}
+                    className="min-h-[30px] px-3 rounded-full bg-[var(--accent-color)] text-zinc-950 text-[11px] font-semibold whitespace-nowrap"
+                  >
+                    {isSyncingQueue ? 'Syncing…' : 'Sync Now'}
+                  </button>
                 </div>
               )}
             </div>
@@ -429,14 +457,24 @@ export function LibraryView({
             </div>
 
             {activePlaylist.tracks.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onPlayTrack(activePlaylist.tracks[0], activePlaylist.tracks)}
-                className="min-h-[38px] px-4 py-1.5 rounded-full bg-[var(--accent-color)] text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
-              >
-                <Play className="w-3.5 h-3.5 fill-current" />
-                <span>Play All</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onDownloadPlaylistTracks(activePlaylist.tracks, activePlaylist.name)}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/15 text-xs font-medium text-[#FAFAFA] inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <DownloadCloud className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+                  <span>Sync Offline</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPlayTrack(activePlaylist.tracks[0], activePlaylist.tracks)}
+                  className="min-h-[38px] px-4 py-1.5 rounded-full bg-[var(--accent-color)] text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>Play All</span>
+                </button>
+              </div>
             )}
           </div>
 

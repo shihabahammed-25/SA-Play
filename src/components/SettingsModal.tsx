@@ -1,16 +1,23 @@
-import { useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  Copy,
   Download,
+  DownloadCloud,
   FileDown,
   HardDrive,
+  KeyRound,
+  LogOut,
   Moon,
   Palette,
+  Radio,
+  RefreshCw,
   Sliders,
   Sparkles,
   Timer,
   Trash2,
+  Users,
   Volume2,
   X,
 } from 'lucide-react';
@@ -18,6 +25,7 @@ import type {
   AccentThemeId,
   AudioQuality,
   DeviceStorageStats,
+  DownloadQueueItem,
   EqPresetId,
   LyricsLanguageMode,
   SkipIntervalSeconds,
@@ -26,11 +34,18 @@ import type {
   UserSettings,
 } from '../types/music';
 import {
+  type BackgroundSyncCapabilities,
+  getBackgroundSyncCapabilities,
+} from '../services/downloadSync';
+import {
   ACCENT_THEMES,
   EQ_BAND_LABELS,
   EQ_PRESETS,
   formatBytes,
   formatTime,
+  generateFriendPin,
+  isValidListenPin,
+  sanitizeListenPin,
 } from '../utils/musicLogic';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -44,11 +59,23 @@ interface SettingsModalProps {
   offlineTotalBytes: number;
   recentSearchCount: number;
   storageStats?: DeviceStorageStats | null;
+  downloadQueue: DownloadQueueItem[];
+  isSyncingQueue: boolean;
+  listenRoomCode: string | null;
+  listenRole: 'host' | 'guest' | null;
+  listenStatus: 'idle' | 'connecting' | 'connected' | 'local-only';
+  listenPeerCount: number;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onSelectEqPreset: (presetId: EqPresetId) => void;
   onChangeEqBand: (bandIndex: number, gainDb: number) => void;
   onSelectSleepTimer: (option: SleepTimerOption) => void;
+  onSyncPendingDownloads: () => void;
+  onRetryFailedDownloads: () => void;
+  onClearDownloadQueue: () => void;
+  onHostListenRoom: (pinOverride?: string) => void;
+  onJoinListenRoom: (code: string, pin?: string) => void;
+  onLeaveListenRoom: () => void;
   onClearSearchHistory: () => void;
   onClearOfflineCache: () => void;
   onExportProfileBackup: () => void;
@@ -90,11 +117,23 @@ export function SettingsModal({
   offlineTotalBytes,
   recentSearchCount,
   storageStats,
+  downloadQueue,
+  isSyncingQueue,
+  listenRoomCode,
+  listenRole,
+  listenStatus,
+  listenPeerCount,
   onClose,
   onUpdateSettings,
   onSelectEqPreset,
   onChangeEqBand,
   onSelectSleepTimer,
+  onSyncPendingDownloads,
+  onRetryFailedDownloads,
+  onClearDownloadQueue,
+  onHostListenRoom,
+  onJoinListenRoom,
+  onLeaveListenRoom,
   onClearSearchHistory,
   onClearOfflineCache,
   onExportProfileBackup,
@@ -102,21 +141,66 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [confirmClearCache, setConfirmClearCache] = useState(false);
   const [confirmWipeStorage, setConfirmWipeStorage] = useState(false);
+  const [joinCode, setJoinCode] = useState('');
+  const [joinPin, setJoinPin] = useState('');
+  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [syncCaps, setSyncCaps] = useState<BackgroundSyncCapabilities>({
+    serviceWorkerReady: false,
+    backgroundSyncSupported: false,
+    backgroundFetchSupported: false,
+  });
+
+  const pendingCount = downloadQueue.filter((q) => q.status === 'pending').length;
+  const activeDownloadingCount = downloadQueue.filter((q) => q.status === 'downloading').length;
+  const failedCount = downloadQueue.filter((q) => q.status === 'error').length;
+  const syncedCount = downloadQueue.filter((q) => q.status === 'synced').length;
 
   useEffect(() => {
     if (!isOpen) {
       setConfirmClearCache(false);
       setConfirmWipeStorage(false);
+      setCopiedInvite(false);
       return;
     }
+    let active = true;
+    getBackgroundSyncCapabilities()
+      .then((caps) => {
+        if (active) setSyncCaps(caps);
+      })
+      .catch(() => {});
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
+    return () => {
+      active = false;
+      window.removeEventListener('keydown', handleKey);
+    };
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
+
+  const handleJoinSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const cleanCode = joinCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+    if (cleanCode.length < 4) return;
+    onJoinListenRoom(cleanCode, sanitizeListenPin(joinPin));
+    setJoinCode('');
+    setJoinPin('');
+  };
+
+  const handleCopyInvite = () => {
+    if (!listenRoomCode) return;
+    const pinText =
+      settings.listenRequirePin && isValidListenPin(settings.listenFriendsPin)
+        ? ` | PIN: ${settings.listenFriendsPin}`
+        : '';
+    navigator.clipboard
+      ?.writeText(`SA Play Listen Together — Code: ${listenRoomCode}${pinText}`)
+      .catch(() => {});
+    setCopiedInvite(true);
+    window.setTimeout(() => setCopiedInvite(false), 2000);
+  };
 
   return (
     <div
@@ -422,6 +506,255 @@ export function SettingsModal({
               icon={<Moon className="w-4 h-4 text-zinc-400" />}
               onToggle={() => onUpdateSettings({ amoledPureBlack: !settings.amoledPureBlack })}
             />
+          </section>
+
+          {/* 5. Background Song Download & Sync */}
+          <section className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA]">
+                <DownloadCloud className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+                <span>Background Download &amp; Sync</span>
+              </div>
+              <span className="font-mono-tabular text-[10px] text-[var(--accent-color)] bg-[var(--accent-color)]/10 px-2 py-0.5 rounded-full border border-[var(--accent-color)]/25">
+                {syncCaps.backgroundSyncSupported ? 'SW Sync Ready' : 'Queue Auto-Resume'}
+              </span>
+            </div>
+
+            <ToggleCard
+              label="Auto-Sync Pending Downloads"
+              detail="Resumes song caching automatically in the background & when back online"
+              checked={settings.autoBackgroundSync}
+              icon={<RefreshCw className={`w-4 h-4 text-[var(--accent-color)] ${isSyncingQueue ? 'animate-spin' : ''}`} />}
+              onToggle={() =>
+                onUpdateSettings({ autoBackgroundSync: !settings.autoBackgroundSync })
+              }
+            />
+
+            <div className="rounded-2xl bg-zinc-900/70 hairline-border p-4 space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-zinc-300 font-medium">Background Download Queue</span>
+                <span className="font-mono-tabular text-[11px] text-[#A1A1AA]">
+                  {activeDownloadingCount} active · {pendingCount} pending · {syncedCount} synced
+                  {failedCount > 0 ? ` · ${failedCount} failed` : ''}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onSyncPendingDownloads}
+                  disabled={pendingCount === 0 && failedCount === 0}
+                  className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[var(--accent-color)] text-zinc-950 font-semibold text-xs inline-flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingQueue ? 'animate-spin' : ''}`} />
+                  <span>Sync Pending Now</span>
+                </button>
+
+                {failedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={onRetryFailedDownloads}
+                    className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-medium whitespace-nowrap"
+                  >
+                    Retry Failed ({failedCount})
+                  </button>
+                )}
+
+                {downloadQueue.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClearDownloadQueue}
+                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 hairline-border text-zinc-400 hover:text-white text-xs font-medium whitespace-nowrap"
+                  >
+                    Clear Queue
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* 6. Listen with Friends (Create PIN & Room) */}
+          <section className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA]">
+                <Users className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+                <span>Listen with Friends (Create PIN)</span>
+              </div>
+              {listenRoomCode && (
+                <span className="font-mono-tabular text-[10px] text-[var(--accent-color)] bg-[var(--accent-color)]/10 px-2 py-0.5 rounded-full border border-[var(--accent-color)]/25">
+                  Room {listenRoomCode} · {listenPeerCount} online
+                </span>
+              )}
+            </div>
+
+            <div className="rounded-2xl bg-zinc-900/70 hairline-border p-4 space-y-4">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="settings-friend-pin"
+                    className="text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+                    <span>Friend Room PIN (4–6 digits)</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        listenFriendsPin: generateFriendPin(4),
+                        listenRequirePin: true,
+                      })
+                    }
+                    className="text-xs font-medium text-[var(--accent-color)] hover:underline whitespace-nowrap"
+                  >
+                    Generate PIN
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    id="settings-friend-pin"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={settings.listenFriendsPin}
+                    onChange={(e) => {
+                      const nextPin = sanitizeListenPin(e.target.value);
+                      onUpdateSettings({
+                        listenFriendsPin: nextPin,
+                        ...(nextPin.length >= 4 ? { listenRequirePin: true } : {}),
+                      });
+                    }}
+                    placeholder="e.g. 2468"
+                    aria-label="Create 4 to 6 digit Listen with Friends PIN"
+                    className="flex-1 h-10 px-3.5 rounded-xl bg-zinc-950 hairline-border font-mono-tabular text-sm tracking-[0.22em] text-[#FAFAFA] placeholder:text-zinc-500 placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-[var(--accent-color)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        listenRequirePin: !settings.listenRequirePin,
+                      })
+                    }
+                    aria-pressed={settings.listenRequirePin}
+                    className={`h-10 px-3.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      settings.listenRequirePin
+                        ? 'bg-[var(--accent-color)] text-zinc-950'
+                        : 'bg-zinc-800 text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    {settings.listenRequirePin ? 'PIN Required' : 'PIN Optional'}
+                  </button>
+                </div>
+              </div>
+
+              {listenRoomCode ? (
+                <div className="rounded-xl bg-zinc-950/90 hairline-border p-3.5 space-y-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[#A1A1AA]">
+                      {listenRole === 'host' ? 'Active Hosted Room' : 'Joined Room'} ({listenStatus})
+                    </span>
+                    {settings.listenRequirePin && isValidListenPin(settings.listenFriendsPin) && (
+                      <span className="font-mono-tabular text-[var(--accent-color)] font-semibold">
+                        PIN: {settings.listenFriendsPin}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono-tabular text-lg font-bold tracking-[0.2em] text-[#FAFAFA]">
+                      {listenRoomCode}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleCopyInvite}
+                        className="min-h-[34px] px-3 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        {copiedInvite ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copy Invite</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onLeaveListenRoom}
+                        className="min-h-[34px] px-3 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Leave</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const activePin =
+                        settings.listenRequirePin && !isValidListenPin(settings.listenFriendsPin)
+                          ? generateFriendPin(4)
+                          : settings.listenFriendsPin;
+                      if (
+                        settings.listenRequirePin &&
+                        !isValidListenPin(settings.listenFriendsPin)
+                      ) {
+                        onUpdateSettings({ listenFriendsPin: activePin });
+                      }
+                      onHostListenRoom(
+                        settings.listenRequirePin ? activePin : '',
+                      );
+                    }}
+                    className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-[var(--accent-color)] text-zinc-950 text-xs font-semibold inline-flex items-center justify-center gap-2 hover:brightness-105 transition-all"
+                  >
+                    <Radio className="w-4 h-4" />
+                    <span>
+                      {settings.listenRequirePin && isValidListenPin(settings.listenFriendsPin)
+                        ? `Host Room with PIN (${settings.listenFriendsPin})`
+                        : 'Host Listen with Friends Room'}
+                    </span>
+                  </button>
+
+                  <form onSubmit={handleJoinSubmit} className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      maxLength={8}
+                      value={joinCode}
+                      onChange={(e) =>
+                        setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
+                      }
+                      placeholder="Room Code"
+                      aria-label="Friend room code"
+                      className="flex-1 h-10 px-3 rounded-xl bg-zinc-950 hairline-border font-mono-tabular text-xs tracking-[0.16em] uppercase text-[#FAFAFA] placeholder:text-zinc-500 placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-[var(--accent-color)]"
+                    />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={joinPin}
+                      onChange={(e) => setJoinPin(sanitizeListenPin(e.target.value))}
+                      placeholder="PIN (optional)"
+                      aria-label="Friend room PIN"
+                      className="w-full sm:w-28 h-10 px-3 rounded-xl bg-zinc-950 hairline-border font-mono-tabular text-xs tracking-[0.16em] text-[#FAFAFA] placeholder:text-zinc-500 placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-[var(--accent-color)]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={joinCode.trim().length < 4}
+                      className="h-10 px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-white disabled:opacity-40 whitespace-nowrap shrink-0"
+                    >
+                      Join Room
+                    </button>
+                  </form>
+                </div>
+              )}
+            </div>
           </section>
 
           {/* 5. 100% On-Device Internal Storage */}

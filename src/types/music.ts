@@ -100,6 +100,9 @@ export interface UserSettings {
   sourceMode: MusicSourceMode;
   lyricsLanguage: LyricsLanguageMode;
   autoPlayRadio: boolean;
+  autoBackgroundSync: boolean;
+  listenFriendsPin: string;
+  listenRequirePin: boolean;
 }
 
 export interface StreamVariant {
@@ -120,6 +123,8 @@ export interface Track {
   mood?: Exclude<MoodFilter, 'All'>;
   album?: string;
   videoId?: string;
+  dailymotionId?: string;
+  directVideoUrl?: string;
   isVideo?: boolean;
 }
 
@@ -145,6 +150,8 @@ export interface ExploreShelvesData {
   trendingPlaylists: HomeCommunityPlaylist[];
   newMusicVideos: Track[];
   moodsAndGenres: HomeMoodGenreCard[];
+  banglaSpotlight: Track[];
+  hindiSufiHits: Track[];
   workoutCardio: Track[];
   classicHits: Track[];
 }
@@ -186,6 +193,20 @@ export interface OfflineTrackRecord {
   downloadedAt: number;
 }
 
+export type BackgroundDownloadStatus = 'pending' | 'downloading' | 'synced' | 'error';
+
+export interface DownloadQueueItem {
+  id: string;
+  track: Track;
+  quality: AudioQuality;
+  status: BackgroundDownloadStatus;
+  progress: number;
+  error?: string;
+  retries: number;
+  addedAt: number;
+  updatedAt: number;
+}
+
 export interface PipedAudioStream {
   url: string;
   format?: string;
@@ -216,9 +237,10 @@ export interface MaterialYouPalette {
 }
 
 export interface ListenTogetherMessage {
-  type: 'sync-state' | 'request-sync' | 'peer-joined' | 'chat-ping';
+  type: 'sync-state' | 'request-sync' | 'peer-joined' | 'chat-ping' | 'pin-rejected';
   senderId: string;
   senderName: string;
+  pin?: string;
   track?: Track | null;
   isPlaying?: boolean;
   currentTime?: number;

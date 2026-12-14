@@ -116,6 +116,9 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   sourceMode: 'all',
   lyricsLanguage: 'original',
   autoPlayRadio: true,
+  autoBackgroundSync: true,
+  listenFriendsPin: '',
+  listenRequirePin: false,
 };
 
 export function userStorageKey(userId: string, suffix: string): string {
@@ -930,4 +933,60 @@ export function generateRoomCode(length = 8, randomFn: () => number = Math.rando
     code += alphabet[idx];
   }
   return code;
+}
+
+export function generateFriendPin(length = 4, randomFn: () => number = Math.random): string {
+  const digits = '0123456789';
+  let pin = '';
+  for (let i = 0; i < length; i++) {
+    const idx = Math.floor(Math.max(0, Math.min(0.999999, randomFn())) * digits.length);
+    pin += digits[idx];
+  }
+  return pin;
+}
+
+export function sanitizeListenPin(pin: string): string {
+  return pin.replace(/\D/g, '').slice(0, 6);
+}
+
+export function isValidListenPin(pin: string): boolean {
+  return /^\d{4,6}$/.test(pin.trim());
+}
+
+export function verifyListenRoomPin(expectedPin: string, providedPin?: string): boolean {
+  const cleanExpected = sanitizeListenPin(expectedPin);
+  if (!cleanExpected) return true;
+  return sanitizeListenPin(providedPin || '') === cleanExpected;
+}
+
+const UNLIMITED_DISCOVERY_POOLS: Record<MoodFilter, string[]> = {
+  All: [
+    'Coke Studio Bangla', 'Meghdol', 'Odd Signature', 'Shironamhin', 'Tahsan',
+    'Arijit Singh', 'Atif Aslam', 'Pritam', 'Coke Studio Pakistan', 'Vishal Mishra',
+    'The Weeknd', 'Coldplay', 'Billie Eilish', 'Ed Sheeran', 'Dua Lipa',
+    'Hozier', 'Lord Huron', 'Lewis Capaldi', 'Cigarettes After Sex', 'Arctic Monkeys',
+    'Anuv Jain', 'Minar Rahman', 'Arnob', 'Mohit Chauhan', 'Shreya Ghoshal',
+    'Bruno Mars', 'Post Malone', 'Tears For Fears', 'Queen', 'Imagine Dragons',
+    'Sufjan Stevens', 'Kodaline', 'Passenger', 'Pritom Hasan', 'Rahat Fateh Ali Khan',
+  ],
+  Relax: ['Chill Lo-Fi Acoustic', 'Anuv Jain', 'Minar Rahman', 'Cigarettes After Sex', 'Arnob', 'Passenger', 'Sufjan Stevens', 'Prateek Kuhad'],
+  Energize: ['The Weeknd', 'Dua Lipa', 'Pritom Hasan', 'Badshah', 'Bruno Mars', 'Calvin Harris', 'Imagine Dragons', 'Fuad'],
+  'Feel good': ['Coldplay', 'Ed Sheeran', 'Bruno Mars', 'Coke Studio Bangla', 'Pritam', 'Jason Mraz', 'OneRepublic', 'Habib Wahid'],
+  Party: ['Global Dance Hits', 'Pritam Dance Hits', 'Pitbull', 'Dua Lipa', 'Badshah', 'Sean Paul', 'Diljit Dosanjh', 'Neha Kakkar'],
+  Workout: ['High Energy Workout Hits', 'Eminem', 'Imagine Dragons', 'Linkin Park', 'Workout Gym Bass', 'Sidhu Moose Wala', 'Alan Walker', 'David Guetta'],
+  Romance: ['Arijit Singh Love Songs', 'Atif Aslam', 'Tahsan', 'Ed Sheeran', 'Shreya Ghoshal', 'Vishal Mishra', 'Armaan Malik', 'Balam Pichkari'],
+  Commute: ['Indie Road Trip Hits', 'Meghdol', 'Post Malone', 'Lord Huron', 'Shironamhin', 'Artcell', 'John Mayer', 'The Lumineers'],
+  Sad: ['Tom Odell Another Love', 'Arijit Singh Sad', 'Odd Signature', 'Lewis Capaldi', 'Kodaline', 'Rahat Fateh Ali Khan', 'Jubin Nautiyal', 'Bayaan'],
+  Focus: ['Lo-Fi Study Beats', 'Instrumental Piano Ambient', 'Chillhop Focus', 'Ludovico Einaudi', 'Synthwave Chill', 'Rain Acoustic Guitar'],
+};
+
+export function pickUnlimitedDiscoveryQueries(mood: MoodFilter, page: number, batchSize = 3): string[] {
+  const pool = UNLIMITED_DISCOVERY_POOLS[mood] || UNLIMITED_DISCOVERY_POOLS.All;
+  const safePage = Math.max(0, Math.floor(page));
+  const queries: string[] = [];
+  for (let i = 0; i < batchSize; i++) {
+    const idx = (safePage * batchSize + i) % pool.length;
+    queries.push(pool[idx]);
+  }
+  return queries;
 }

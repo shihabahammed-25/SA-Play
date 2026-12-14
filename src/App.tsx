@@ -31,6 +31,11 @@ import {
   triggerGaplessFadeIn,
 } from './services/audioDsp';
 import {
+  postAudioUrlToServiceWorkerCache,
+  registerBackgroundDownloadSync,
+  subscribeSwDownloadSync,
+} from './services/downloadSync';
+import {
   createListenTogetherSession,
   type ListenTogetherController,
 } from './services/listenTogether';
@@ -39,6 +44,7 @@ import {
   fetchMultiShelfExploreFeed,
   fetchSmartRadioBatch,
   fetchTrackAudioBlob,
+  fetchUnlimitedExploreBatch,
   resolveMusicVideoForTrack,
   resolveTrackAudioStream,
   searchMusicRich,
@@ -49,8 +55,10 @@ import {
   deleteVaultTrack,
   getDeviceInternalStorageStats,
   getVaultTracks,
+  loadDownloadQueue,
   loadLocalProfilePayload,
   requestPersistentDeviceStorage,
+  saveDownloadQueue,
   saveLocalProfilePayload,
   saveVaultTrack,
   wipeVaultDatabase,
@@ -59,6 +67,7 @@ import type {
   AppTab,
   AudioQuality,
   DeviceStorageStats,
+  DownloadQueueItem,
   EqPresetId,
   ExploreShelvesData,
   HomeCommunityPlaylist,
@@ -97,6 +106,7 @@ import {
   MOOD_FILTERS,
   removeQueueItem,
   reorderQueueItem,
+  sanitizeListenPin,
   shouldHandleGlobalPlaybackShortcut,
   shuffleArray,
   userStorageKey,
@@ -121,6 +131,8 @@ const DEFAULT_EMPTY_SHELVES: ExploreShelvesData = {
   trendingPlaylists: [],
   newMusicVideos: [],
   moodsAndGenres: [],
+  banglaSpotlight: [],
+  hindiSufiHits: [],
   workoutCardio: [],
   classicHits: [],
 };
@@ -225,11 +237,26 @@ export default function App() {
   const [exploreError, setExploreError] = useState<string | null>(null);
   const [exploreReloadNonce, setExploreReloadNonce] = useState<number>(0);
 
+  // Unlimited Suggestions infinite feed state
+  const [unlimitedTracks, setUnlimitedTracks] = useState<Track[]>([]);
+  const [unlimitedPage, setUnlimitedPage] = useState<number>(0);
+  const [isLoadingUnlimited, setIsLoadingUnlimited] = useState<boolean>(false);
+  const unlimitedFetchInFlightRef = useRef<boolean>(false);
+
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [richSearchResult, setRichSearchResult] = useState<RichSearchResult>(EMPTY_RICH_SEARCH);
   const [isLoadingSearch, setIsLoadingSearch] = useState<boolean>(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState<boolean>(false);
+
+  // Persistent Background Download & Sync Queue state
+  const [downloadQueue, setDownloadQueue] = useState<DownloadQueueItem[]>([]);
+  const downloadQueueRef = useRef<DownloadQueueItem[]>([]);
+  useEffect(() => {
+    downloadQueueRef.current = downloadQueue;
+  }, [downloadQueue]);
+  const [isSyncingQueue, setIsSyncingQueue] = useState<boolean>(false);
+  const activeBgDownloadsRef = useRef<Set<string>>(new Set());
 
   const [downloadingIds, setDownloadingIds] = useState<Set<string>>(new Set());
   const [downloadProgressMap, setDownloadProgressMap] = useState<Map<string, number>>(new Map());
@@ -425,6 +452,20 @@ export default function App() {
       if (cancelled) return;
       setOfflineRecords(tracks);
 
+      const savedQueue = await loadDownloadQueue(activeProfileId);
+      if (cancelled) return;
+      const offlineSet = new Set(tracks.map((t) => t.id));
+      const normalizedQueue: DownloadQueueItem[] = savedQueue.map((item) => {
+        if (offlineSet.has(item.id)) {
+          return { ...item, status: 'synced', progress: 100 };
+        }
+        if (item.status === 'downloading') {
+          return { ...item, status: 'pending' };
+        }
+        return item;
+      });
+      setDownloadQueue(normalizedQueue);
+
       const stats = await getDeviceInternalStorageStats(activeProfileId);
       if (cancelled) return;
       setStorageStats(stats);
@@ -466,6 +507,12 @@ export default function App() {
       cancelled = true;
     };
   }, [activeProfileId, historyTracks, likedTracks, playlists, recentSearches, settings]);
+
+  // Persist background download queue per isolated user vault
+  useEffect(() => {
+    if (hydratedUserIdRef.current !== activeProfileId) return;
+    saveDownloadQueue(activeProfileId, downloadQueue).catch(() => {});
+  }, [activeProfileId, downloadQueue]);
 
   // Instant Profile Switcher (no PIN prompt)
   const handleSelectProfile = useCallback(
@@ -589,7 +636,7 @@ export default function App() {
     [pushToast],
   );
 
-  // Fetch Material You YouTube Music-style Explore feed
+  // Fetch Material You YouTube Music-style Explore feed + initial Unlimited Suggestions batch
   useEffect(() => {
     let cancelled = false;
 
@@ -601,9 +648,11 @@ export default function App() {
 
     setIsLoadingExplore(true);
     setExploreError(null);
+    setUnlimitedTracks([]);
+    setUnlimitedPage(0);
 
     fetchMultiShelfExploreFeed(selectedMood, exploreReloadNonce)
-      .then((shelves) => {
+      .then(async (shelves) => {
         if (cancelled) return;
         setExploreShelves(shelves);
         const initialQueue = diversifyTracksByArtist(
@@ -611,6 +660,39 @@ export default function App() {
           { maxPerArtist: 2, limit: 20, shuffle: false },
         );
         setQueue((prev) => (prev.length === 0 ? initialQueue : prev));
+
+        // Seed Unlimited Suggestions below shelves
+        setIsLoadingUnlimited(true);
+        const seenIds = new Set<string>(
+          [
+            ...shelves.speedDial,
+            ...shelves.banglaSpotlight,
+            ...shelves.hindiSufiHits,
+            ...shelves.workoutCardio,
+            ...shelves.classicHits,
+          ].map((t) => t.id),
+        );
+        const seenTitleKeys = new Set<string>(
+          [...shelves.speedDial, ...shelves.workoutCardio, ...shelves.classicHits]
+            .map((t) => getTrackDedupeKey(t))
+            .filter(Boolean),
+        );
+        try {
+          const initialUnlimited = await fetchUnlimitedExploreBatch(
+            selectedMood,
+            exploreReloadNonce,
+            seenIds,
+            seenTitleKeys,
+          );
+          if (!cancelled && initialUnlimited.length > 0) {
+            setUnlimitedTracks(initialUnlimited);
+            setUnlimitedPage(1);
+          }
+        } catch {
+          // Non-blocking
+        } finally {
+          if (!cancelled) setIsLoadingUnlimited(false);
+        }
       })
       .catch((err) => {
         if (cancelled) return;
@@ -628,6 +710,65 @@ export default function App() {
       cancelled = true;
     };
   }, [selectedMood, exploreReloadNonce, pushToast]);
+
+  const handleLoadMoreUnlimited = useCallback(async () => {
+    if (unlimitedFetchInFlightRef.current || isLoadingExplore) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    unlimitedFetchInFlightRef.current = true;
+    setIsLoadingUnlimited(true);
+    try {
+      const existingAll = [
+        ...exploreShelves.speedDial,
+        ...exploreShelves.banglaSpotlight,
+        ...exploreShelves.hindiSufiHits,
+        ...exploreShelves.workoutCardio,
+        ...exploreShelves.classicHits,
+        ...unlimitedTracks,
+      ];
+      const seenIds = new Set(existingAll.map((t) => t.id));
+      const seenTitleKeys = new Set(
+        existingAll.map((t) => getTrackDedupeKey(t)).filter(Boolean),
+      );
+
+      let nextTracks = await fetchUnlimitedExploreBatch(
+        selectedMood,
+        unlimitedPage + exploreReloadNonce,
+        seenIds,
+        seenTitleKeys,
+      );
+      if (nextTracks.length === 0) {
+        // Rotate further into discovery pool so suggestions never stall
+        nextTracks = await fetchUnlimitedExploreBatch(
+          selectedMood,
+          unlimitedPage + exploreReloadNonce + 3,
+          seenIds,
+          seenTitleKeys,
+        );
+      }
+
+      if (nextTracks.length > 0) {
+        setUnlimitedTracks((prev) => [...prev, ...nextTracks]);
+      }
+      setUnlimitedPage((p) => p + 1);
+    } catch {
+      // Non-blocking
+    } finally {
+      unlimitedFetchInFlightRef.current = false;
+      setIsLoadingUnlimited(false);
+    }
+  }, [
+    exploreReloadNonce,
+    exploreShelves.banglaSpotlight,
+    exploreShelves.classicHits,
+    exploreShelves.hindiSufiHits,
+    exploreShelves.speedDial,
+    exploreShelves.workoutCardio,
+    isLoadingExplore,
+    selectedMood,
+    unlimitedPage,
+    unlimitedTracks,
+  ]);
 
   // Rich Search (Tracks + Videos + Albums + Artists)
   const runSearch = useCallback(
@@ -1326,10 +1467,19 @@ export default function App() {
     });
   }, []);
 
-  // Listen Together Room Setup & Handlers
+  // Listen Together Room Setup & Friend PIN Verification Handlers
   const startListenSession = useCallback(
-    (code: string, role: 'host' | 'guest') => {
+    (code: string, role: 'host' | 'guest', pinOverride?: string) => {
       listenControllerRef.current?.close();
+      const effectivePin =
+        role === 'host'
+          ? pinOverride !== undefined
+            ? sanitizeListenPin(pinOverride)
+            : settings.listenRequirePin
+              ? sanitizeListenPin(settings.listenFriendsPin)
+              : ''
+          : sanitizeListenPin(pinOverride || '');
+
       const controller = createListenTogetherSession(
         code,
         role,
@@ -1338,6 +1488,15 @@ export default function App() {
         {
           onStatusChange: (st) => setListenStatus(st),
           onPeersChange: (list) => setListenPeers(list),
+          onPinRejected: (reason) => {
+            listenControllerRef.current?.close();
+            listenControllerRef.current = null;
+            setListenRoomCode(null);
+            setListenRole(null);
+            setListenStatus('idle');
+            setListenPeers([]);
+            pushToast(reason || 'Incorrect Friend PIN for this room', 'error');
+          },
           onMessage: (msg: ListenTogetherMessage) => {
             if (msg.type === 'request-sync' && role === 'host') {
               const activeAudio = getActiveAudio();
@@ -1394,6 +1553,7 @@ export default function App() {
             }
           },
         },
+        effectivePin,
       );
       listenControllerRef.current = controller;
       setListenRoomCode(controller.roomCode);
@@ -1406,20 +1566,37 @@ export default function App() {
       currentTrack,
       getActiveAudio,
       isPlaying,
+      pushToast,
+      settings.listenFriendsPin,
+      settings.listenRequirePin,
       startTrackPlayback,
     ],
   );
 
-  const handleHostListenRoom = useCallback(() => {
-    const code = generateRoomCode(8);
-    startListenSession(code, 'host');
-    pushToast(`Hosting Listen Together room ${code}`, 'success');
-  }, [pushToast, startListenSession]);
+  const handleHostListenRoom = useCallback(
+    (pinOverride?: string) => {
+      const code = generateRoomCode(8);
+      startListenSession(code, 'host', pinOverride);
+      const activePin =
+        pinOverride !== undefined
+          ? sanitizeListenPin(pinOverride)
+          : settings.listenRequirePin
+            ? sanitizeListenPin(settings.listenFriendsPin)
+            : '';
+      pushToast(
+        activePin
+          ? `Hosting room ${code} (Friend PIN: ${activePin})`
+          : `Hosting Listen Together room ${code}`,
+        'success',
+      );
+    },
+    [pushToast, settings.listenFriendsPin, settings.listenRequirePin, startListenSession],
+  );
 
   const handleJoinListenRoom = useCallback(
-    (code: string) => {
-      startListenSession(code, 'guest');
-      pushToast(`Joined Listen Together room ${code}`, 'success');
+    (code: string, pin?: string) => {
+      startListenSession(code, 'guest', pin);
+      pushToast(`Connecting to Listen Together room ${code}`, 'success');
     },
     [pushToast, startListenSession],
   );
@@ -1709,19 +1886,37 @@ export default function App() {
     [pushToast],
   );
 
-  // On-Device Offline Download (IndexedDB + OPFS)
-  const handleDownloadTrack = useCallback(
-    async (track: Track) => {
-      if (downloadingIds.has(track.id) || offlineMap.has(track.id)) return;
-      const targetUserId = activeProfileId;
+  // Non-blocking Background Song Download & Service Worker Cache Sync Engine
+  const processDownloadItem = useCallback(
+    async (item: DownloadQueueItem, targetUserId: string) => {
+      const track = item.track;
+      if (activeBgDownloadsRef.current.has(track.id)) return;
+      activeBgDownloadsRef.current.add(track.id);
+
       setDownloadingIds((prev) => new Set(prev).add(track.id));
-      setDownloadProgressMap((prev) => new Map(prev).set(track.id, 1));
+      setDownloadProgressMap((prev) => new Map(prev).set(track.id, 2));
+      setDownloadQueue((prev) =>
+        prev.map((q) =>
+          q.id === track.id ? { ...q, status: 'downloading', updatedAt: Date.now() } : q,
+        ),
+      );
+
       try {
+        // Also hint Service Worker audio cache for offline resilience
+        resolveTrackAudioStream(track, item.quality)
+          .then((resolved) => {
+            if (resolved?.url) postAudioUrlToServiceWorkerCache(resolved.url);
+          })
+          .catch(() => {});
+
         const { blob, mimeType } = await fetchTrackAudioBlob(
           track,
-          settings.audioQuality,
+          item.quality,
           (pct) => {
             setDownloadProgressMap((prev) => new Map(prev).set(track.id, pct));
+            setDownloadQueue((prev) =>
+              prev.map((q) => (q.id === track.id ? { ...q, progress: pct } : q)),
+            );
           },
         );
         await saveVaultTrack(targetUserId, track, blob, mimeType);
@@ -1730,11 +1925,30 @@ export default function App() {
           setOfflineRecords(updated);
           getDeviceInternalStorageStats(targetUserId).then(setStorageStats);
         }
-        pushToast(`"${track.title}" saved to device storage`, 'success');
+        setDownloadQueue((prev) =>
+          prev.map((q) =>
+            q.id === track.id
+              ? { ...q, status: 'synced', progress: 100, error: undefined, updatedAt: Date.now() }
+              : q,
+          ),
+        );
       } catch (err) {
         const reason = err instanceof Error ? err.message : 'Download failed';
-        pushToast(`Could not download "${track.title}": ${reason}`, 'error');
+        setDownloadQueue((prev) =>
+          prev.map((q) =>
+            q.id === track.id
+              ? {
+                  ...q,
+                  status: 'error',
+                  error: reason,
+                  retries: q.retries + 1,
+                  updatedAt: Date.now(),
+                }
+              : q,
+          ),
+        );
       } finally {
+        activeBgDownloadsRef.current.delete(track.id);
         setDownloadingIds((prev) => {
           const next = new Set(prev);
           next.delete(track.id);
@@ -1747,8 +1961,147 @@ export default function App() {
         });
       }
     },
-    [activeProfileId, downloadingIds, offlineMap, pushToast, settings.audioQuality],
+    [],
   );
+
+  const drainBackgroundDownloadQueue = useCallback(() => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      void registerBackgroundDownloadSync();
+      return;
+    }
+    const targetUserId = activeProfileId;
+    const pendingItems = downloadQueueRef.current.filter((q) => q.status === 'pending');
+    const availableSlots = Math.max(0, 2 - activeBgDownloadsRef.current.size);
+    if (availableSlots === 0 || pendingItems.length === 0) {
+      setIsSyncingQueue(activeBgDownloadsRef.current.size > 0);
+      return;
+    }
+
+    setIsSyncingQueue(true);
+    const batch = pendingItems.slice(0, availableSlots);
+    for (const item of batch) {
+      void processDownloadItem(item, targetUserId).then(() => {
+        const stillHasPending = downloadQueueRef.current.some(
+          (q) => q.status === 'pending' || q.status === 'downloading',
+        );
+        setIsSyncingQueue(stillHasPending);
+      });
+    }
+  }, [activeProfileId, processDownloadItem]);
+
+  useEffect(() => {
+    if (!settings.autoBackgroundSync) return;
+    const hasPending = downloadQueue.some((q) => q.status === 'pending');
+    if (hasPending) {
+      drainBackgroundDownloadQueue();
+    } else {
+      setIsSyncingQueue(downloadQueue.some((q) => q.status === 'downloading'));
+    }
+  }, [downloadQueue, drainBackgroundDownloadQueue, settings.autoBackgroundSync]);
+
+  // Resume pending downloads on reconnect, tab visibility change, and SW Background Sync wakeups
+  useEffect(() => {
+    const resumePending = () => {
+      if (!settings.autoBackgroundSync) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        setDownloadQueue((prev) =>
+          prev.map((q) =>
+            q.status === 'error' && q.retries < 3 ? { ...q, status: 'pending' } : q,
+          ),
+        );
+        drainBackgroundDownloadQueue();
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') resumePending();
+    };
+    window.addEventListener('online', resumePending);
+    document.addEventListener('visibilitychange', onVisibility);
+    const unsubscribeSw = subscribeSwDownloadSync(resumePending);
+    return () => {
+      window.removeEventListener('online', resumePending);
+      document.removeEventListener('visibilitychange', onVisibility);
+      unsubscribeSw();
+    };
+  }, [drainBackgroundDownloadQueue, settings.autoBackgroundSync]);
+
+  const enqueueBackgroundDownloads = useCallback(
+    (tracksToQueue: Track[], label?: string) => {
+      const candidates = tracksToQueue.filter(
+        (t) => !offlineMap.has(t.id) && !activeBgDownloadsRef.current.has(t.id),
+      );
+      if (candidates.length === 0) {
+        pushToast(
+          label ? `"${label}" is already synced offline` : 'Track is already saved offline',
+          'info',
+        );
+        return;
+      }
+
+      const now = Date.now();
+      setDownloadQueue((prev) => {
+        const map = new Map(prev.map((item) => [item.id, item]));
+        for (const t of candidates) {
+          const existing = map.get(t.id);
+          if (!existing || existing.status === 'error') {
+            map.set(t.id, {
+              id: t.id,
+              track: t,
+              quality: settings.audioQuality,
+              status: 'pending',
+              progress: 0,
+              retries: existing?.retries ?? 0,
+              addedAt: existing?.addedAt ?? now,
+              updatedAt: now,
+            });
+          }
+        }
+        return Array.from(map.values());
+      });
+
+      void registerBackgroundDownloadSync();
+      pushToast(
+        candidates.length === 1
+          ? `Syncing "${candidates[0].title}" in background`
+          : `Queued ${candidates.length} songs from "${label || 'Playlist'}" for background sync`,
+        'success',
+      );
+    },
+    [offlineMap, pushToast, settings.audioQuality],
+  );
+
+  const handleDownloadTrack = useCallback(
+    (track: Track) => {
+      if (downloadingIds.has(track.id) || offlineMap.has(track.id)) return;
+      enqueueBackgroundDownloads([track]);
+    },
+    [downloadingIds, enqueueBackgroundDownloads, offlineMap],
+  );
+
+  const handleSyncPendingDownloads = useCallback(() => {
+    setDownloadQueue((prev) =>
+      prev.map((q) => (q.status === 'error' ? { ...q, status: 'pending' } : q)),
+    );
+    window.setTimeout(() => {
+      drainBackgroundDownloadQueue();
+    }, 30);
+    pushToast('Syncing pending downloads in background', 'info');
+  }, [drainBackgroundDownloadQueue, pushToast]);
+
+  const handleRetryFailedDownloads = useCallback(() => {
+    setDownloadQueue((prev) =>
+      prev.map((q) => (q.status === 'error' ? { ...q, status: 'pending', retries: 0 } : q)),
+    );
+    window.setTimeout(() => {
+      drainBackgroundDownloadQueue();
+    }, 30);
+    pushToast('Retrying failed background downloads', 'info');
+  }, [drainBackgroundDownloadQueue, pushToast]);
+
+  const handleClearDownloadQueue = useCallback(() => {
+    setDownloadQueue((prev) => prev.filter((q) => q.status === 'downloading'));
+    pushToast('Cleared completed & pending download queue entries', 'info');
+  }, [pushToast]);
 
   const handleSaveToDevice = useCallback(
     async (track: Track) => {
@@ -2231,12 +2584,16 @@ export default function App() {
               selectedMood={selectedMood}
               onSelectMood={setSelectedMood}
               shelves={exploreShelves}
+              userPlaylists={playlists}
+              unlimitedTracks={unlimitedTracks}
+              isLoadingUnlimited={isLoadingUnlimited}
               isLoading={isLoadingExplore}
               errorMessage={exploreError}
               onRetry={() => setExploreReloadNonce((n) => n + 1)}
               onRefreshMix={() => setExploreReloadNonce((n) => n + 1)}
               currentTrackId={currentTrack?.id ?? null}
               isPlaying={isPlaying}
+              likedIds={likedIds}
               offlineMap={offlineMap}
               downloadingIds={downloadingIds}
               downloadProgressMap={downloadProgressMap}
@@ -2244,7 +2601,16 @@ export default function App() {
               onPlayVideo={(t, list) => handlePlayTrack(t, list, true)}
               onShuffleSpeedDial={handleShuffleSpeedDial}
               onPlayCommunityPlaylist={handlePlayCommunityPlaylist}
+              onDownloadPlaylistTracks={enqueueBackgroundDownloads}
+              onCreatePlaylist={(name) => handleCreatePlaylist(name)}
+              onOpenLibraryPlaylists={() => {
+                setLibrarySubTab('playlists');
+                setActiveTab('library');
+              }}
+              onLoadMoreUnlimited={() => void handleLoadMoreUnlimited()}
               onSelectMoodGenreCard={handleSelectMoodGenreCard}
+              onToggleLike={handleToggleLike}
+              onAddToPlaylist={(t) => setPlaylistTargetTrack(t)}
               onDownload={handleDownloadTrack}
               onRemoveDownload={handleRemoveDownload}
             />
@@ -2299,6 +2665,8 @@ export default function App() {
               likedTracks={likedTracks}
               playlists={playlists}
               historyTracks={historyTracks}
+              downloadQueue={downloadQueue}
+              isSyncingQueue={isSyncingQueue}
               storageStats={storageStats}
               currentTrackId={currentTrack?.id ?? null}
               isPlaying={isPlaying}
@@ -2309,6 +2677,8 @@ export default function App() {
               onPlayTrack={(t, list) => handlePlayTrack(t, list, false)}
               onToggleLike={handleToggleLike}
               onDownload={handleDownloadTrack}
+              onDownloadPlaylistTracks={enqueueBackgroundDownloads}
+              onSyncPendingDownloads={handleSyncPendingDownloads}
               onSaveToDevice={handleSaveToDevice}
               onRemoveDownload={handleRemoveDownload}
               onPlayNext={handlePlayNext}
@@ -2483,11 +2853,23 @@ export default function App() {
         offlineTotalBytes={offlineTotalBytes}
         recentSearchCount={recentSearches.length}
         storageStats={storageStats}
+        downloadQueue={downloadQueue}
+        isSyncingQueue={isSyncingQueue}
+        listenRoomCode={listenRoomCode}
+        listenRole={listenRole}
+        listenStatus={listenStatus}
+        listenPeerCount={listenPeers.length}
         onClose={() => setIsSettingsModalOpen(false)}
         onUpdateSettings={handleUpdateSettings}
         onSelectEqPreset={handleSelectEqPreset}
         onChangeEqBand={handleChangeEqBand}
         onSelectSleepTimer={handleSelectSleepTimer}
+        onSyncPendingDownloads={handleSyncPendingDownloads}
+        onRetryFailedDownloads={handleRetryFailedDownloads}
+        onClearDownloadQueue={handleClearDownloadQueue}
+        onHostListenRoom={handleHostListenRoom}
+        onJoinListenRoom={handleJoinListenRoom}
+        onLeaveListenRoom={handleLeaveListenRoom}
         onClearSearchHistory={() => {
           setRecentSearches([]);
           pushToast(`Cleared search history for ${activeProfile.name}`, 'info');
@@ -2504,6 +2886,10 @@ export default function App() {
         role={listenRole}
         status={listenStatus}
         peers={listenPeers}
+        hostPin={settings.listenFriendsPin}
+        requireHostPin={settings.listenRequirePin}
+        onUpdateHostPin={(pin) => handleUpdateSettings({ listenFriendsPin: pin })}
+        onToggleRequireHostPin={(req) => handleUpdateSettings({ listenRequirePin: req })}
         onClose={() => setIsListenModalOpen(false)}
         onHostRoom={handleHostListenRoom}
         onJoinRoom={handleJoinListenRoom}

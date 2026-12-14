@@ -1,5 +1,6 @@
 import Peer, { type DataConnection } from 'peerjs';
 import type { ListenTogetherMessage } from '../types/music';
+import { verifyListenRoomPin } from '../utils/musicLogic';
 
 export interface ListenTogetherController {
   roomCode: string;
@@ -13,6 +14,7 @@ export interface ListenTogetherCallbacks {
   onMessage: (msg: ListenTogetherMessage) => void;
   onPeersChange: (peerNames: string[]) => void;
   onStatusChange: (status: 'connecting' | 'connected' | 'local-only') => void;
+  onPinRejected?: (reason: string) => void;
 }
 
 function getPeerIdForHost(roomCode: string): string {
@@ -25,6 +27,7 @@ export function createListenTogetherSession(
   localUserId: string,
   localUserName: string,
   callbacks: ListenTogetherCallbacks,
+  roomPin = '',
 ): ListenTogetherController {
   const normalizedCode = roomCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
   const channelName = `sa_play_listen_${normalizedCode}`;
@@ -32,6 +35,7 @@ export function createListenTogetherSession(
   let peer: Peer | null = null;
   const connections = new Map<string, DataConnection>();
   const peerNamesMap = new Map<string, string>();
+  const verifiedPeers = new Set<string>();
   let closed = false;
 
   peerNamesMap.set(localUserId, `${localUserName} (${role === 'host' ? 'Host' : 'You'})`);
@@ -40,8 +44,49 @@ export function createListenTogetherSession(
   };
   emitPeers();
 
-  const handleIncoming = (msg: ListenTogetherMessage) => {
+  const sendDirect = (msg: ListenTogetherMessage, targetConn?: DataConnection) => {
+    if (targetConn && targetConn.open) {
+      try {
+        targetConn.send(msg);
+      } catch {
+        // Ignore
+      }
+    }
+    if (bc) {
+      try {
+        bc.postMessage(msg);
+      } catch {
+        // Ignore
+      }
+    }
+  };
+
+  const handleIncoming = (msg: ListenTogetherMessage, sourceConn?: DataConnection) => {
     if (closed || !msg || msg.senderId === localUserId) return;
+
+    if (role === 'guest' && msg.type === 'pin-rejected') {
+      callbacks.onPinRejected?.('Wrong Friend PIN for this room.');
+      return;
+    }
+
+    if (role === 'host' && (msg.type === 'request-sync' || msg.type === 'peer-joined')) {
+      if (!verifyListenRoomPin(roomPin, msg.pin)) {
+        sendDirect(
+          {
+            type: 'pin-rejected',
+            senderId: localUserId,
+            senderName: localUserName,
+            sentAt: Date.now(),
+          },
+          sourceConn,
+        );
+        return;
+      }
+      verifiedPeers.add(msg.senderId);
+    } else if (role === 'host' && roomPin && !verifiedPeers.has(msg.senderId)) {
+      return;
+    }
+
     if (msg.senderName) {
       peerNamesMap.set(msg.senderId, msg.senderName);
       emitPeers();
@@ -80,12 +125,13 @@ export function createListenTogetherSession(
           type: role === 'guest' ? 'request-sync' : 'peer-joined',
           senderId: localUserId,
           senderName: localUserName,
+          pin: roomPin || undefined,
           sentAt: Date.now(),
         };
         conn.send(hello);
       });
       conn.on('data', (raw) => {
-        handleIncoming(raw as ListenTogetherMessage);
+        handleIncoming(raw as ListenTogetherMessage, conn);
       });
       conn.on('close', () => {
         connections.delete(conn.peer);
@@ -124,6 +170,7 @@ export function createListenTogetherSession(
       type: role === 'guest' ? 'request-sync' : 'peer-joined',
       senderId: localUserId,
       senderName: localUserName,
+      pin: roomPin || undefined,
       sentAt: Date.now(),
     } satisfies ListenTogetherMessage);
     window.setTimeout(() => {

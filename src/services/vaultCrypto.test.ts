@@ -94,6 +94,9 @@ test('encryptJson and decryptJson preserve complex vault payloads using AES-GCM 
       sourceMode: 'all',
       lyricsLanguage: 'original',
       autoPlayRadio: true,
+      autoBackgroundSync: true,
+      listenFriendsPin: '',
+      listenRequirePin: false,
     },
     updatedAt: Date.now(),
   };
@@ -164,6 +167,9 @@ test('exportEncryptedVaultFile and importEncryptedVaultFile roundtrip encrypted 
       sourceMode: 'all',
       lyricsLanguage: 'original',
       autoPlayRadio: true,
+      autoBackgroundSync: true,
+      listenFriendsPin: '',
+      listenRequirePin: false,
     },
     updatedAt: Date.now(),
   };

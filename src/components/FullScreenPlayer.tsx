@@ -33,6 +33,7 @@ import type {
   SleepTimerOption,
   Track,
 } from '../types/music';
+import type { ResolvedMusicVideo } from '../services/musicApi';
 import { translateLyricsLines } from '../services/musicApi';
 import {
   detectLyricsScript,
@@ -52,7 +53,7 @@ interface FullScreenPlayerProps {
   track: Track | null;
   mediaMode: PlaybackMediaMode;
   onChangeMediaMode: (mode: PlaybackMediaMode) => void;
-  resolvedVideo: { videoId: string; title: string; directVideoUrl?: string } | null;
+  resolvedVideo: ResolvedMusicVideo | null;
   isLoadingVideo: boolean;
   videoError: string | null;
   onVideoTimestampSync: (seconds: number) => void;
@@ -175,6 +176,10 @@ export function FullScreenPlayer({
   const [showLyrics, setShowLyrics] = useState(false);
   const [showAudioSettings, setShowAudioSettings] = useState(false);
   const [showUpNext, setShowUpNext] = useState(false);
+  const [videoSourceMode, setVideoSourceMode] = useState<'direct' | 'dailymotion' | 'youtube'>(
+    'direct',
+  );
+  const [directVideoFailed, setDirectVideoFailed] = useState(false);
   const [translatedLyrics, setTranslatedLyrics] = useState<LyricLine[] | null>(null);
   const [isTranslatingLyrics, setIsTranslatingLyrics] = useState(false);
   const [translationError, setTranslationError] = useState<string | null>(null);
@@ -285,15 +290,31 @@ export function FullScreenPlayer({
     return () => window.clearTimeout(timer);
   }, [tapHud]);
 
+  useEffect(() => {
+    setDirectVideoFailed(false);
+    if (resolvedVideo?.directVideoUrl) {
+      setVideoSourceMode('direct');
+    } else if (resolvedVideo?.dailymotionId) {
+      setVideoSourceMode('dailymotion');
+    } else {
+      setVideoSourceMode('youtube');
+    }
+  }, [resolvedVideo, track?.id]);
+
   // Sync direct HTML5 <video> element start timestamp when opening video mode
   useEffect(() => {
-    if (mediaMode === 'video' && videoElRef.current && resolvedVideo?.directVideoUrl) {
+    if (
+      mediaMode === 'video' &&
+      videoSourceMode === 'direct' &&
+      videoElRef.current &&
+      resolvedVideo?.directVideoUrl
+    ) {
       const target = Math.max(0, Math.floor(currentTime));
       if (Math.abs(videoElRef.current.currentTime - target) > 2) {
         videoElRef.current.currentTime = target;
       }
     }
-  }, [mediaMode, resolvedVideo?.directVideoUrl]);
+  }, [mediaMode, resolvedVideo?.directVideoUrl, videoSourceMode]);
 
   if (!isOpen || !track) return null;
 
@@ -481,7 +502,7 @@ export function FullScreenPlayer({
       {/* Main Content Area */}
       <div className="relative z-10 flex-1 min-h-0 flex flex-col justify-between max-w-4xl w-full mx-auto px-6 sm:px-10 py-2 overflow-y-auto no-scrollbar">
         {mediaMode === 'video' && !showLyrics ? (
-          /* 16:9 Music Video Stage */
+          /* 16:9 Real Music Video Stage */
           <div className="flex-1 flex flex-col items-center justify-center py-3 gap-2.5">
             <div className="relative w-full max-w-2xl aspect-video rounded-3xl overflow-hidden bg-black hairline-border shadow-[0_24px_80px_rgba(0,0,0,0.85)] flex items-center justify-center">
               {isLoadingVideo ? (
@@ -489,10 +510,13 @@ export function FullScreenPlayer({
                   <Loader2 className="w-6 h-6 animate-spin text-[var(--accent-color)]" />
                   <span>Loading official music video…</span>
                 </div>
-              ) : resolvedVideo?.directVideoUrl ? (
+              ) : videoSourceMode === 'direct' &&
+                resolvedVideo?.directVideoUrl &&
+                !directVideoFailed ? (
                 <video
                   ref={videoElRef}
                   src={resolvedVideo.directVideoUrl}
+                  poster={track.thumbnail || undefined}
                   controls
                   autoPlay
                   playsInline
@@ -501,7 +525,25 @@ export function FullScreenPlayer({
                       onVideoTimestampSync(videoElRef.current.currentTime);
                     }
                   }}
+                  onError={() => {
+                    setDirectVideoFailed(true);
+                    if (resolvedVideo.dailymotionId) {
+                      setVideoSourceMode('dailymotion');
+                    } else if (resolvedVideo.videoId) {
+                      setVideoSourceMode('youtube');
+                    }
+                  }}
                   className="w-full h-full object-contain bg-black"
+                />
+              ) : videoSourceMode === 'dailymotion' && resolvedVideo?.dailymotionId ? (
+                <iframe
+                  title={resolvedVideo.title || `${track.title} Music Video`}
+                  src={`https://www.dailymotion.com/embed/video/${encodeURIComponent(
+                    resolvedVideo.dailymotionId,
+                  )}?autoplay=1&queue-enable=false`}
+                  allow="autoplay; fullscreen; picture-in-picture"
+                  allowFullScreen
+                  className="w-full h-full border-0"
                 />
               ) : resolvedVideo?.videoId ? (
                 <iframe
@@ -510,6 +552,16 @@ export function FullScreenPlayer({
                     resolvedVideo.videoId,
                   )}?autoplay=1&start=${Math.max(0, Math.floor(currentTime))}&rel=0&modestbranding=1`}
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                  className="w-full h-full border-0"
+                />
+              ) : resolvedVideo?.dailymotionId ? (
+                <iframe
+                  title={resolvedVideo.title || `${track.title} Music Video`}
+                  src={`https://www.dailymotion.com/embed/video/${encodeURIComponent(
+                    resolvedVideo.dailymotionId,
+                  )}?autoplay=1&queue-enable=false`}
+                  allow="autoplay; fullscreen; picture-in-picture"
                   allowFullScreen
                   className="w-full h-full border-0"
                 />
@@ -528,9 +580,66 @@ export function FullScreenPlayer({
                 </div>
               )}
             </div>
-            <p className="text-[11px] text-zinc-400">
-              Video synced around {formatTime(Math.floor(clampedTime))}
-            </p>
+
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <span className="text-[11px] text-zinc-400">
+                {resolvedVideo
+                  ? `${resolvedVideo.sourceLabel} · Synced ${formatTime(Math.floor(clampedTime))}`
+                  : `Video synced around ${formatTime(Math.floor(clampedTime))}`}
+              </span>
+
+              {resolvedVideo &&
+                (Number(Boolean(resolvedVideo.directVideoUrl && !directVideoFailed)) +
+                  Number(Boolean(resolvedVideo.dailymotionId)) +
+                  Number(Boolean(resolvedVideo.videoId)) >
+                  1) && (
+                  <div
+                    role="group"
+                    aria-label="Video stream source"
+                    className="inline-flex items-center gap-1 p-0.5 rounded-full material-surface"
+                  >
+                    {resolvedVideo.directVideoUrl && !directVideoFailed && (
+                      <button
+                        type="button"
+                        onClick={() => setVideoSourceMode('direct')}
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-medium transition-colors whitespace-nowrap ${
+                          videoSourceMode === 'direct'
+                            ? 'bg-[var(--accent-color)] text-zinc-950 font-semibold'
+                            : 'text-zinc-300 hover:text-white'
+                        }`}
+                      >
+                        Direct HD
+                      </button>
+                    )}
+                    {resolvedVideo.dailymotionId && (
+                      <button
+                        type="button"
+                        onClick={() => setVideoSourceMode('dailymotion')}
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-medium transition-colors whitespace-nowrap ${
+                          videoSourceMode === 'dailymotion'
+                            ? 'bg-[var(--accent-color)] text-zinc-950 font-semibold'
+                            : 'text-zinc-300 hover:text-white'
+                        }`}
+                      >
+                        Dailymotion
+                      </button>
+                    )}
+                    {resolvedVideo.videoId && (
+                      <button
+                        type="button"
+                        onClick={() => setVideoSourceMode('youtube')}
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-medium transition-colors whitespace-nowrap ${
+                          videoSourceMode === 'youtube'
+                            ? 'bg-[var(--accent-color)] text-zinc-950 font-semibold'
+                            : 'text-zinc-300 hover:text-white'
+                        }`}
+                      >
+                        YouTube
+                      </button>
+                    )}
+                  </div>
+                )}
+            </div>
           </div>
         ) : !showLyrics ? (
           /* Centered Album Art with Double-Tap Left/Right Seek Zones */
