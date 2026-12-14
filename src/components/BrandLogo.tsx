@@ -5,7 +5,7 @@ interface BrandLogoProps {
 
 export function BrandLogo({ size = 30, showWordmark = true }: BrandLogoProps) {
   return (
-    <div className="inline-flex items-center gap-2.5 select-none">
+    <div className="inline-flex items-center gap-2 select-none whitespace-nowrap shrink-0">
       <svg
         width={size}
         height={size}
@@ -45,7 +45,7 @@ export function BrandLogo({ size = 30, showWordmark = true }: BrandLogoProps) {
       </svg>
 
       {showWordmark && (
-        <span className="text-lg font-bold tracking-tight text-[#FAFAFA] leading-none">
+        <span className="text-base sm:text-lg font-bold tracking-tight text-[#FAFAFA] leading-none whitespace-nowrap">
           SA <span className="text-[var(--accent-color)]">Play</span>
         </span>
       )}

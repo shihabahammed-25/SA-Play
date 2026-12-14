@@ -29,7 +29,7 @@ export function MiniPlayer({
     <div
       role="region"
       aria-label="Mini player"
-      className="lg:hidden fixed left-3 right-3 md:left-[104px] md:right-6 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] md:bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] z-30 h-[58px] rounded-2xl glass-surface shadow-2xl overflow-hidden transition-all duration-300 ease-out"
+      className="lg:hidden fixed left-3 right-3 md:left-[104px] md:right-6 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] md:bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] z-30 h-[58px] rounded-2xl material-surface shadow-2xl overflow-hidden transition-all duration-700 ease-out"
     >
       {/* Hairline progress bar along top edge */}
       <div className="absolute top-0 left-0 right-0 h-[2px] bg-white/10" aria-hidden="true">

@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Download,
+  FileDown,
   HardDrive,
   Moon,
+  Palette,
   Sliders,
   Sparkles,
   Timer,
@@ -14,6 +17,7 @@ import {
 import type {
   AccentThemeId,
   AudioQuality,
+  DeviceStorageStats,
   EqPresetId,
   LyricsLanguageMode,
   SkipIntervalSeconds,
@@ -39,6 +43,7 @@ interface SettingsModalProps {
   offlineTrackCount: number;
   offlineTotalBytes: number;
   recentSearchCount: number;
+  storageStats?: DeviceStorageStats | null;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onSelectEqPreset: (presetId: EqPresetId) => void;
@@ -47,6 +52,7 @@ interface SettingsModalProps {
   onClearSearchHistory: () => void;
   onClearOfflineCache: () => void;
   onExportProfileBackup: () => void;
+  onWipeProfileStorage: () => void;
 }
 
 const QUALITY_TIERS: { value: AudioQuality; label: string; detail: string }[] = [
@@ -83,6 +89,7 @@ export function SettingsModal({
   offlineTrackCount,
   offlineTotalBytes,
   recentSearchCount,
+  storageStats,
   onClose,
   onUpdateSettings,
   onSelectEqPreset,
@@ -91,12 +98,15 @@ export function SettingsModal({
   onClearSearchHistory,
   onClearOfflineCache,
   onExportProfileBackup,
+  onWipeProfileStorage,
 }: SettingsModalProps) {
   const [confirmClearCache, setConfirmClearCache] = useState(false);
+  const [confirmWipeStorage, setConfirmWipeStorage] = useState(false);
 
   useEffect(() => {
     if (!isOpen) {
       setConfirmClearCache(false);
+      setConfirmWipeStorage(false);
       return;
     }
     const handleKey = (e: KeyboardEvent) => {
@@ -140,8 +150,8 @@ export function SettingsModal({
 
         {/* Scrollable Sections */}
         <div className="flex-1 overflow-y-auto p-6 pb-safe space-y-7">
-          {/* App Installation (iOS / Android / Desktop PWA) */}
           <PWAInstallButton variant="card" />
+
           {/* 1. Streaming & Download Quality */}
           <section className="space-y-3">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA]">
@@ -185,7 +195,6 @@ export function SettingsModal({
               </span>
             </div>
 
-            {/* Presets */}
             <div className="flex flex-wrap gap-2">
               {(Object.keys(EQ_PRESETS) as EqPresetId[]).map((presetKey) => {
                 const preset = EQ_PRESETS[presetKey];
@@ -208,7 +217,6 @@ export function SettingsModal({
               })}
             </div>
 
-            {/* 5-Band Sliders */}
             <div className="rounded-2xl bg-zinc-900/60 hairline-border p-4 space-y-3">
               {EQ_BAND_LABELS.map((freqLabel, index) => {
                 const db = settings.eqBands[index] ?? 0;
@@ -239,7 +247,6 @@ export function SettingsModal({
               })}
             </div>
 
-            {/* Sound Enhancement Toggles */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <ToggleCard
                 label="Bass Boost"
@@ -363,22 +370,34 @@ export function SettingsModal({
             </div>
           </section>
 
-          {/* 4. Appearance & Accent Theme */}
+          {/* 4. Material You Appearance & Dynamic Album Theme */}
           <section className="space-y-3">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA]">
               <Sparkles className="w-3.5 h-3.5 text-[var(--accent-color)]" />
-              <span>Appearance &amp; Theme</span>
+              <span>Material You Appearance</span>
             </div>
+
+            <ToggleCard
+              label="Dynamic Album-Art Theme"
+              detail="Adapts accent colors & surfaces to cover art"
+              checked={settings.adaptiveAlbumTheme}
+              icon={<Palette className="w-4 h-4 text-[var(--accent-color)]" />}
+              onToggle={() =>
+                onUpdateSettings({ adaptiveAlbumTheme: !settings.adaptiveAlbumTheme })
+              }
+            />
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {(Object.keys(ACCENT_THEMES) as AccentThemeId[]).map((themeId) => {
                 const theme = ACCENT_THEMES[themeId];
-                const active = settings.accentTheme === themeId;
+                const active = settings.accentTheme === themeId && !settings.adaptiveAlbumTheme;
                 return (
                   <button
                     key={themeId}
                     type="button"
-                    onClick={() => onUpdateSettings({ accentTheme: themeId })}
+                    onClick={() =>
+                      onUpdateSettings({ accentTheme: themeId, adaptiveAlbumTheme: false })
+                    }
                     aria-pressed={active}
                     className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium transition-colors ${
                       active
@@ -405,36 +424,104 @@ export function SettingsModal({
             />
           </section>
 
-          {/* 5. Storage & Data Management */}
-          <section className="space-y-3">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA]">
-              <HardDrive className="w-3.5 h-3.5 text-[var(--accent-color)]" />
-              <span>Storage &amp; Data ({activeProfile.name})</span>
-            </div>
-
-            <div className="rounded-2xl bg-zinc-900/60 hairline-border p-4 flex items-center justify-between text-xs">
-              <div>
-                <p className="font-medium text-[#FAFAFA]">Profile Offline Cache</p>
-                <p className="text-[#A1A1AA]">
-                  {offlineTrackCount} {offlineTrackCount === 1 ? 'track' : 'tracks'} stored privately
-                </p>
+          {/* 5. 100% On-Device Internal Storage */}
+          <section className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA]">
+                <HardDrive className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+                <span>Device Internal Storage</span>
               </div>
-              <span className="font-mono-tabular text-sm font-semibold text-[var(--accent-color)]">
-                {formatBytes(offlineTotalBytes)}
+              <span className="font-mono-tabular text-[10px] text-[var(--accent-color)] bg-[var(--accent-color)]/10 px-2 py-0.5 rounded-full border border-[var(--accent-color)]/25">
+                {storageStats?.opfsSupported ? 'OPFS + IndexedDB' : '100% On-Device'}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="rounded-2xl bg-zinc-900/70 hairline-border p-4 space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="font-semibold text-[#FAFAFA]">Internal Storage Meter</p>
+                  <p className="text-[#A1A1AA] text-[11px]">
+                    Local Space: <code className="font-mono-tabular text-[10px] text-zinc-300">vespera_vault_{activeProfile.id.slice(0, 10)}</code>
+                  </p>
+                </div>
+                <span className="font-mono-tabular text-sm font-semibold text-[var(--accent-color)]">
+                  {formatBytes(offlineTotalBytes)}
+                </span>
+              </div>
+
+              <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden" aria-hidden="true">
+                <div
+                  className="h-full bg-[var(--accent-color)] rounded-full transition-all duration-300"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(
+                        1,
+                        storageStats && storageStats.deviceQuotaBytes > 0
+                          ? (storageStats.allAppUsageBytes / storageStats.deviceQuotaBytes) * 100
+                          : 2,
+                      ),
+                    )}%`,
+                  }}
+                />
+              </div>
+
+              <div className="space-y-1 text-[11px]">
+                <p className="text-zinc-200">
+                  Used by Your Profile:{' '}
+                  <span className="font-mono-tabular font-semibold text-[#FAFAFA]">
+                    {formatBytes(offlineTotalBytes)}
+                  </span>
+                  {' · '}
+                  <span className="text-[#A1A1AA]">
+                    {offlineTrackCount} {offlineTrackCount === 1 ? 'track' : 'tracks'}
+                  </span>
+                </p>
+                {storageStats && (
+                  <p className="text-zinc-400">
+                    Device Internal Storage Available:{' '}
+                    <span className="font-mono-tabular font-semibold text-[var(--accent-color)]">
+                      {formatBytes(storageStats.availableBytes)}
+                    </span>
+                  </p>
+                )}
+                <p className="text-zinc-400">
+                  OS Storage Persistence:{' '}
+                  <span className="text-[var(--accent-color)] font-medium">
+                    {storageStats?.isPersistent ? 'Persistent (Protected)' : 'On-Device Cache Active'}
+                  </span>
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={onExportProfileBackup}
+                className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 hairline-border text-xs font-medium text-[#FAFAFA] inline-flex items-center justify-between transition-colors"
+              >
+                <div className="flex items-center gap-2">
+                  <FileDown className="w-4 h-4 text-[var(--accent-color)]" />
+                  <div className="text-left">
+                    <p className="font-semibold text-white">Export JSON Backup</p>
+                    <p className="text-[10px] text-[#A1A1AA]">Playlists, history &amp; settings</p>
+                  </div>
+                </div>
+                <Download className="w-3.5 h-3.5 text-zinc-400" />
+              </button>
+
               <button
                 type="button"
                 onClick={onClearSearchHistory}
                 disabled={recentSearchCount === 0}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 hairline-border text-xs font-medium text-zinc-200 inline-flex items-center justify-center gap-2 disabled:opacity-40 transition-colors"
+                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 hairline-border text-xs font-medium text-zinc-200 inline-flex items-center justify-center gap-2 disabled:opacity-40 transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5 text-zinc-400" />
-                <span>Clear History ({recentSearchCount})</span>
+                <span>Clear Searches ({recentSearchCount})</span>
               </button>
+            </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
                 type="button"
                 disabled={offlineTrackCount === 0}
@@ -453,16 +540,29 @@ export function SettingsModal({
                 }`}
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>{confirmClearCache ? 'Confirm Clear Cache' : 'Clear Cache'}</span>
+                <span>{confirmClearCache ? 'Confirm Clear Tracks' : 'Clear Offline Cache'}</span>
               </button>
 
               <button
                 type="button"
-                onClick={onExportProfileBackup}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 hairline-border text-xs font-medium text-[#FAFAFA] inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                onClick={() => {
+                  if (!confirmWipeStorage) {
+                    setConfirmWipeStorage(true);
+                  } else {
+                    onWipeProfileStorage();
+                    setConfirmWipeStorage(false);
+                  }
+                }}
+                className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors ${
+                  confirmWipeStorage
+                    ? 'bg-rose-600 text-white shadow-lg'
+                    : 'bg-rose-950/20 hover:bg-rose-950/40 border border-rose-500/30 text-rose-300'
+                }`}
               >
-                <Download className="w-3.5 h-3.5 text-[var(--accent-color)] shrink-0" />
-                <span>Export JSON</span>
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  {confirmWipeStorage ? 'Confirm Wipe Storage' : 'Wipe Profile Storage'}
+                </span>
               </button>
             </div>
           </section>

@@ -3,6 +3,9 @@
 :root {
   --accent-color: #10B981;
   --accent-rgb: 16, 185, 129;
+  --material-tint: #0F1B17;
+  --material-tint-rgb: 15, 27, 23;
+  --pill-text: #051B11;
   --bg-surface: #09090B;
 }
 
@@ -51,10 +54,18 @@
 }
 
 .glass-surface {
-  background: rgba(24, 24, 27, 0.72);
+  background: rgba(24, 24, 27, 0.74);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.material-surface {
+  background-color: rgba(var(--material-tint-rgb), 0.88);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(var(--accent-rgb), 0.22);
+  transition: background-color 700ms ease, border-color 700ms ease, color 700ms ease;
 }
 
 .hairline-border {

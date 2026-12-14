@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
-  Download,
   FileDown,
+  Headphones,
   Heart,
   Languages,
   ListMusic,
@@ -21,11 +21,13 @@ import {
   SkipForward,
   SlidersHorizontal,
   Timer,
+  Video,
 } from 'lucide-react';
 import type {
   AudioQuality,
   LyricLine,
   LyricsLanguageMode,
+  PlaybackMediaMode,
   RepeatMode,
   SkipIntervalSeconds,
   SleepTimerOption,
@@ -42,10 +44,18 @@ import {
   PLAYBACK_SPEEDS,
 } from '../utils/musicLogic';
 import { ArtworkImage } from './ArtworkImage';
+import { DownloadActionButton } from './DownloadActionButton';
+import { UpNextDrawer } from './UpNextDrawer';
 
 interface FullScreenPlayerProps {
   isOpen: boolean;
   track: Track | null;
+  mediaMode: PlaybackMediaMode;
+  onChangeMediaMode: (mode: PlaybackMediaMode) => void;
+  resolvedVideo: { videoId: string; title: string; directVideoUrl?: string } | null;
+  isLoadingVideo: boolean;
+  videoError: string | null;
+  onVideoTimestampSync: (seconds: number) => void;
   isPlaying: boolean;
   isBuffering: boolean;
   currentTime: number;
@@ -83,6 +93,14 @@ interface FullScreenPlayerProps {
   onRemoveDownload: (trackId: string) => void;
   onAddToPlaylist: (track: Track) => void;
   onOpenSettings: () => void;
+  queue: Track[];
+  currentIndex: number;
+  autoPlayRadio: boolean;
+  isFetchingRadio: boolean;
+  onToggleAutoPlayRadio: () => void;
+  onSelectQueueTrack: (track: Track, index: number) => void;
+  onReorderQueue: (fromIndex: number, toIndex: number) => void;
+  onRemoveFromQueue: (index: number) => void;
 }
 
 const QUALITY_OPTIONS: { value: AudioQuality; label: string; detail: string }[] = [
@@ -102,6 +120,12 @@ const LYRICS_LANGUAGE_OPTIONS: { value: LyricsLanguageMode; label: string }[] = 
 export function FullScreenPlayer({
   isOpen,
   track,
+  mediaMode,
+  onChangeMediaMode,
+  resolvedVideo,
+  isLoadingVideo,
+  videoError,
+  onVideoTimestampSync,
   isPlaying,
   isBuffering,
   currentTime,
@@ -139,9 +163,18 @@ export function FullScreenPlayer({
   onRemoveDownload,
   onAddToPlaylist,
   onOpenSettings,
+  queue,
+  currentIndex,
+  autoPlayRadio,
+  isFetchingRadio,
+  onToggleAutoPlayRadio,
+  onSelectQueueTrack,
+  onReorderQueue,
+  onRemoveFromQueue,
 }: FullScreenPlayerProps) {
   const [showLyrics, setShowLyrics] = useState(false);
   const [showAudioSettings, setShowAudioSettings] = useState(false);
+  const [showUpNext, setShowUpNext] = useState(false);
   const [translatedLyrics, setTranslatedLyrics] = useState<LyricLine[] | null>(null);
   const [isTranslatingLyrics, setIsTranslatingLyrics] = useState(false);
   const [translationError, setTranslationError] = useState<string | null>(null);
@@ -153,6 +186,7 @@ export function FullScreenPlayer({
     active: false,
   });
   const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'right' }>({
     time: 0,
     side: 'left',
@@ -184,9 +218,7 @@ export function FullScreenPlayer({
     setIsTranslatingLyrics(true);
     translateLyricsLines(track.id, lyrics, lyricsLanguage)
       .then((res) => {
-        if (!cancelled) {
-          setTranslatedLyrics(res);
-        }
+        if (!cancelled) setTranslatedLyrics(res);
       })
       .catch((err) => {
         if (!cancelled) {
@@ -225,7 +257,9 @@ export function FullScreenPlayer({
     if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (showAudioSettings) {
+        if (showUpNext) {
+          setShowUpNext(false);
+        } else if (showAudioSettings) {
           setShowAudioSettings(false);
         } else {
           onClose();
@@ -234,7 +268,7 @@ export function FullScreenPlayer({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, onClose, showAudioSettings]);
+  }, [isOpen, onClose, showAudioSettings, showUpNext]);
 
   useEffect(() => {
     if (isOpen && showLyrics && activeLyricIdx >= 0 && activeLyricRef.current) {
@@ -250,6 +284,16 @@ export function FullScreenPlayer({
     const timer = window.setTimeout(() => setTapHud(null), 650);
     return () => window.clearTimeout(timer);
   }, [tapHud]);
+
+  // Sync direct HTML5 <video> element start timestamp when opening video mode
+  useEffect(() => {
+    if (mediaMode === 'video' && videoElRef.current && resolvedVideo?.directVideoUrl) {
+      const target = Math.max(0, Math.floor(currentTime));
+      if (Math.abs(videoElRef.current.currentTime - target) > 2) {
+        videoElRef.current.currentTime = target;
+      }
+    }
+  }, [mediaMode, resolvedVideo?.directVideoUrl]);
 
   if (!isOpen || !track) return null;
 
@@ -319,11 +363,11 @@ export function FullScreenPlayer({
         transform: dragOffsetY > 0 ? `translateY(${dragOffsetY}px)` : undefined,
         opacity: dragOffsetY > 0 ? Math.max(0.55, 1 - dragOffsetY / 340) : 1,
       }}
-      className={`fixed inset-0 z-50 bg-[var(--bg-surface)] flex flex-col overflow-hidden ${
+      className={`fixed inset-0 z-50 bg-[var(--bg-surface)] flex flex-col overflow-hidden transition-colors duration-700 ${
         dragOffsetY === 0 ? 'transition-all duration-200 ease-out' : ''
       }`}
     >
-      {/* Dynamic Blurred Album Background Glow */}
+      {/* Dynamic Material You Album Background Glow */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
         {track.thumbnail && (
           <img
@@ -337,7 +381,7 @@ export function FullScreenPlayer({
           className="absolute inset-0 transition-colors duration-700"
           style={{
             background:
-              'radial-gradient(circle at 50% 25%, rgba(var(--accent-rgb), 0.24) 0%, rgba(9, 9, 11, 0.88) 60%, var(--bg-surface) 100%)',
+              'radial-gradient(circle at 50% 24%, rgba(var(--accent-rgb), 0.28) 0%, rgba(var(--material-tint-rgb), 0.90) 58%, var(--bg-surface) 100%)',
           }}
         />
       </div>
@@ -347,22 +391,67 @@ export function FullScreenPlayer({
         <span className="w-10 h-1 rounded-full bg-white/20" />
       </div>
 
-      {/* Top Navigation Row */}
-      <header className="relative z-10 flex items-center justify-between px-4 sm:px-8 pt-2 md:pt-4 md:pt-safe pb-2">
+      {/* Top Navigation Row with Centered Audio | Video Toggle */}
+      <header className="relative z-10 flex items-center justify-between gap-2 px-4 sm:px-8 pt-2 md:pt-4 md:pt-safe pb-2">
         <button
           type="button"
           onClick={onClose}
           aria-label="Minimize player"
-          className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full glass-surface text-zinc-200 hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)]"
+          className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full material-surface text-zinc-200 hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)] shrink-0"
         >
           <ChevronDown className="w-5 h-5" />
         </button>
 
-        <div className="text-center px-3 min-w-0">
-          <p className="text-[11px] font-medium text-[#A1A1AA] truncate">
-            {isDownloaded ? 'Offline Cache' : 'Streaming Audio'}
+        <div className="flex flex-col items-center gap-1 min-w-0">
+          {/* Audio | Video Segmented Switch */}
+          <div
+            role="tablist"
+            aria-label="Playback media mode"
+            className="inline-flex items-center p-1 rounded-full material-surface shadow-md"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mediaMode === 'audio'}
+              onClick={() => {
+                if (videoElRef.current && mediaMode === 'video') {
+                  onVideoTimestampSync(videoElRef.current.currentTime);
+                }
+                onChangeMediaMode('audio');
+              }}
+              className={`min-h-[32px] px-3.5 py-1 rounded-full text-xs font-medium inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 ${
+                mediaMode === 'audio'
+                  ? 'bg-[var(--accent-color)] text-zinc-950 font-semibold shadow-sm'
+                  : 'text-zinc-300 hover:text-white'
+              }`}
+            >
+              <Headphones className="w-3.5 h-3.5" />
+              <span>Audio</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mediaMode === 'video'}
+              onClick={() => {
+                setShowLyrics(false);
+                onChangeMediaMode('video');
+              }}
+              className={`min-h-[32px] px-3.5 py-1 rounded-full text-xs font-medium inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 ${
+                mediaMode === 'video'
+                  ? 'bg-[var(--accent-color)] text-zinc-950 font-semibold shadow-sm'
+                  : 'text-zinc-300 hover:text-white'
+              }`}
+            >
+              <Video className="w-3.5 h-3.5" />
+              <span>Video</span>
+            </button>
+          </div>
+
+          <p className="text-[10px] font-mono-tabular text-zinc-400 truncate max-w-[200px]">
+            {isDownloaded ? 'Downloaded Cache' : bitrateLabel || 'HQ Audio'}
             {sleepTimerOption !== 'off' && (
-              <span className="ml-1.5 text-[var(--accent-color)] font-mono-tabular">
+              <span className="ml-1.5 text-[var(--accent-color)]">
                 · <Timer className="w-3 h-3 inline -mt-0.5" />{' '}
                 {sleepTimerOption === 'end-of-track'
                   ? 'EOT'
@@ -372,9 +461,6 @@ export function FullScreenPlayer({
               </span>
             )}
           </p>
-          <p className="font-mono-tabular text-[11px] text-zinc-400 truncate">
-            {bitrateLabel || 'HQ Audio'}
-          </p>
         </div>
 
         <button
@@ -382,10 +468,10 @@ export function FullScreenPlayer({
           onClick={() => setShowAudioSettings((prev) => !prev)}
           aria-label="Audio quality and playback speed"
           aria-expanded={showAudioSettings}
-          className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)] ${
+          className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)] shrink-0 ${
             showAudioSettings
               ? 'bg-[var(--accent-color)] text-zinc-950'
-              : 'glass-surface text-zinc-200 hover:text-white'
+              : 'material-surface text-zinc-200 hover:text-white'
           }`}
         >
           <SlidersHorizontal className="w-4 h-4" />
@@ -393,9 +479,61 @@ export function FullScreenPlayer({
       </header>
 
       {/* Main Content Area */}
-      <div className="relative z-10 flex-1 min-h-0 flex flex-col justify-between max-w-4xl w-full mx-auto px-6 sm:px-10 py-3 overflow-y-auto no-scrollbar">
-        {!showLyrics ? (
-          /* Centered Album Art with Double-Tap Left/Right 10s Seek Zones */
+      <div className="relative z-10 flex-1 min-h-0 flex flex-col justify-between max-w-4xl w-full mx-auto px-6 sm:px-10 py-2 overflow-y-auto no-scrollbar">
+        {mediaMode === 'video' && !showLyrics ? (
+          /* 16:9 Music Video Stage */
+          <div className="flex-1 flex flex-col items-center justify-center py-3 gap-2.5">
+            <div className="relative w-full max-w-2xl aspect-video rounded-3xl overflow-hidden bg-black hairline-border shadow-[0_24px_80px_rgba(0,0,0,0.85)] flex items-center justify-center">
+              {isLoadingVideo ? (
+                <div className="flex flex-col items-center gap-2 text-xs text-zinc-300">
+                  <Loader2 className="w-6 h-6 animate-spin text-[var(--accent-color)]" />
+                  <span>Loading official music video…</span>
+                </div>
+              ) : resolvedVideo?.directVideoUrl ? (
+                <video
+                  ref={videoElRef}
+                  src={resolvedVideo.directVideoUrl}
+                  controls
+                  autoPlay
+                  playsInline
+                  onTimeUpdate={() => {
+                    if (videoElRef.current) {
+                      onVideoTimestampSync(videoElRef.current.currentTime);
+                    }
+                  }}
+                  className="w-full h-full object-contain bg-black"
+                />
+              ) : resolvedVideo?.videoId ? (
+                <iframe
+                  title={resolvedVideo.title || `${track.title} Music Video`}
+                  src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(
+                    resolvedVideo.videoId,
+                  )}?autoplay=1&start=${Math.max(0, Math.floor(currentTime))}&rel=0&modestbranding=1`}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                  className="w-full h-full border-0"
+                />
+              ) : (
+                <div className="p-6 text-center space-y-3">
+                  <p className="text-sm font-medium text-[#FAFAFA]">
+                    {videoError || 'Music video stream unavailable for this track'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onChangeMediaMode('audio')}
+                    className="min-h-[38px] px-4 py-1.5 rounded-full bg-[var(--accent-color)] text-zinc-950 text-xs font-semibold"
+                  >
+                    Switch Back to Audio
+                  </button>
+                </div>
+              )}
+            </div>
+            <p className="text-[11px] text-zinc-400">
+              Video synced around {formatTime(Math.floor(clampedTime))}
+            </p>
+          </div>
+        ) : !showLyrics ? (
+          /* Centered Album Art with Double-Tap Left/Right Seek Zones */
           <div className="flex-1 flex flex-col items-center justify-center py-3 gap-2">
             <div
               className={`relative w-64 h-64 sm:w-80 sm:h-80 rounded-3xl overflow-hidden shadow-[0_24px_80px_rgba(0,0,0,0.75)] hairline-border transition-transform duration-500 ease-out select-none ${
@@ -408,7 +546,6 @@ export function FullScreenPlayer({
                 className="w-full h-full"
               />
 
-              {/* Double-tap seek zones */}
               <button
                 type="button"
                 aria-label={`Double tap left to rewind ${skipInterval} seconds`}
@@ -450,11 +587,11 @@ export function FullScreenPlayer({
             </p>
           </div>
         ) : (
-          /* Apple Music-Style Blurred & Auto-Scrolling Synced Lyrics View with Language/Script Switcher */
+          /* Blurred & Auto-Scrolling Synced Lyrics View */
           <div
             ref={lyricsScrollRef}
             aria-label="Track lyrics"
-            className="flex-1 min-h-[240px] my-2 rounded-3xl glass-surface p-5 sm:p-8 overflow-y-auto space-y-4"
+            className="flex-1 min-h-[240px] my-2 rounded-3xl material-surface p-5 sm:p-8 overflow-y-auto space-y-4"
           >
             <div className="space-y-3 pb-3 border-b border-white/[0.08]">
               <div className="flex items-center justify-between gap-2">
@@ -473,7 +610,6 @@ export function FullScreenPlayer({
                 </button>
               </div>
 
-              {/* Lyrics Script / Language Switcher */}
               <div
                 role="group"
                 aria-label="Lyrics language or script"
@@ -535,9 +671,7 @@ export function FullScreenPlayer({
                       type="button"
                       disabled={line.time === null}
                       onClick={() => {
-                        if (line.time !== null) {
-                          onSeek(line.time);
-                        }
+                        if (line.time !== null) onSeek(line.time);
                       }}
                       className={`block w-full text-left leading-snug transition-all duration-300 ease-out origin-left ${
                         active
@@ -565,7 +699,7 @@ export function FullScreenPlayer({
 
         {/* Controls Block */}
         <div className="space-y-4 pb-4 pb-safe pt-2">
-          {/* Track Metadata + Like / Download / Save to Phone / Playlist */}
+          {/* Track Metadata + Like / Download Badge / Save to Phone / Playlist */}
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
               <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-[#FAFAFA] truncate">
@@ -574,12 +708,12 @@ export function FullScreenPlayer({
               <p className="text-sm text-[#A1A1AA] truncate mt-0.5">{track.artist}</p>
             </div>
 
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => onToggleLike(track)}
                 aria-label={isLiked ? `Unlike ${track.title}` : `Like ${track.title}`}
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full glass-surface text-zinc-300 hover:text-white transition-colors"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full material-surface text-zinc-300 hover:text-white transition-colors"
               >
                 <Heart
                   className={`w-4 h-4 ${
@@ -592,43 +726,27 @@ export function FullScreenPlayer({
                 type="button"
                 onClick={() => onAddToPlaylist(track)}
                 aria-label={`Add ${track.title} to playlist`}
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full glass-surface text-zinc-300 hover:text-white transition-colors"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full material-surface text-zinc-300 hover:text-white transition-colors"
               >
                 <ListMusic className="w-4 h-4" />
               </button>
 
-              <button
-                type="button"
-                onClick={() => (isDownloaded ? onRemoveDownload(track.id) : onDownload(track))}
-                disabled={isDownloading}
-                aria-label={
-                  isDownloaded
-                    ? `Remove offline copy of ${track.title}`
-                    : `Download ${track.title} for offline playback`
-                }
-                className="min-w-[40px] min-h-[40px] px-1 flex items-center justify-center rounded-full glass-surface text-zinc-300 hover:text-white transition-colors"
-              >
-                {isDownloading ? (
-                  typeof downloadProgress === 'number' && downloadProgress > 0 ? (
-                    <span className="font-mono-tabular text-[11px] font-semibold text-[var(--accent-color)]">
-                      {downloadProgress}%
-                    </span>
-                  ) : (
-                    <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-color)]" />
-                  )
-                ) : isDownloaded ? (
-                  <Check className="w-4 h-4 text-[var(--accent-color)]" />
-                ) : (
-                  <Download className="w-4 h-4" />
-                )}
-              </button>
+              <DownloadActionButton
+                trackTitle={track.title}
+                isDownloaded={isDownloaded}
+                isDownloading={isDownloading}
+                progress={downloadProgress}
+                variant="badge"
+                onDownload={() => onDownload(track)}
+                onRemoveDownload={() => onRemoveDownload(track.id)}
+              />
 
               <button
                 type="button"
                 onClick={() => onSaveToDevice(track)}
                 aria-label={`Save ${track.title} audio file to phone`}
                 title="Save Audio File to Phone"
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full glass-surface text-zinc-300 hover:text-white transition-colors"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full material-surface text-zinc-300 hover:text-white transition-colors"
               >
                 <FileDown className="w-4 h-4" />
               </button>
@@ -659,7 +777,7 @@ export function FullScreenPlayer({
             </div>
           </div>
 
-          {/* Primary Transport Controls with -10s / +10s Skip Controls */}
+          {/* Primary Transport Controls */}
           <div className="flex items-center justify-between max-w-md mx-auto gap-1">
             <button
               type="button"
@@ -698,7 +816,7 @@ export function FullScreenPlayer({
               type="button"
               onClick={onTogglePlay}
               aria-label={isPlaying ? 'Pause' : 'Play'}
-              className="w-16 h-16 rounded-full bg-[#FAFAFA] text-[#09090B] hover:scale-105 active:scale-95 flex items-center justify-center shadow-xl transition-transform shrink-0"
+              className="w-16 h-16 rounded-full bg-[var(--accent-color)] text-zinc-950 hover:scale-105 active:scale-95 flex items-center justify-center shadow-xl transition-all duration-500 shrink-0"
             >
               {isBuffering ? (
                 <Loader2 className="w-6 h-6 animate-spin" />
@@ -748,16 +866,16 @@ export function FullScreenPlayer({
             </button>
           </div>
 
-          {/* Bottom Utility Drawer Toggles: Lyrics + Speed/Quality + Equalizer */}
-          <div className="flex items-center justify-center gap-2.5 pt-1 flex-wrap">
+          {/* Bottom Utility Drawer Toggles */}
+          <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
             <button
               type="button"
               onClick={() => setShowLyrics((prev) => !prev)}
               aria-expanded={showLyrics}
-              className={`min-h-[38px] px-4 py-1.5 rounded-full text-xs font-medium inline-flex items-center gap-2 transition-colors ${
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-medium inline-flex items-center gap-2 transition-colors ${
                 showLyrics
                   ? 'bg-[var(--accent-color)] text-zinc-950 font-semibold'
-                  : 'glass-surface text-zinc-200 hover:text-white'
+                  : 'material-surface text-zinc-200 hover:text-white'
               }`}
             >
               <MessageSquareQuote className="w-3.5 h-3.5" />
@@ -766,9 +884,22 @@ export function FullScreenPlayer({
 
             <button
               type="button"
+              onClick={() => setShowUpNext(true)}
+              aria-expanded={showUpNext}
+              className="min-h-[38px] px-3.5 py-1.5 rounded-full material-surface text-xs font-medium text-zinc-200 hover:text-white inline-flex items-center gap-2 transition-colors"
+            >
+              <ListMusic className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+              <span>Up Next</span>
+              <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-full bg-white/10 text-zinc-300">
+                {Math.max(0, queue.length - currentIndex - 1)}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowAudioSettings((prev) => !prev)}
               aria-expanded={showAudioSettings}
-              className="min-h-[38px] px-4 py-1.5 rounded-full glass-surface text-xs font-medium text-zinc-200 hover:text-white inline-flex items-center gap-2 transition-colors font-mono-tabular"
+              className="min-h-[38px] px-3.5 py-1.5 rounded-full material-surface text-xs font-medium text-zinc-200 hover:text-white inline-flex items-center gap-2 transition-colors font-mono-tabular"
             >
               <span>{playbackSpeed}x</span>
               <span aria-hidden="true">·</span>
@@ -781,7 +912,7 @@ export function FullScreenPlayer({
                 onClose();
                 onOpenSettings();
               }}
-              className="min-h-[38px] px-4 py-1.5 rounded-full glass-surface text-xs font-medium text-zinc-200 hover:text-white inline-flex items-center gap-2 transition-colors"
+              className="min-h-[38px] px-3.5 py-1.5 rounded-full material-surface text-xs font-medium text-zinc-200 hover:text-white inline-flex items-center gap-2 transition-colors"
             >
               <Settings2 className="w-3.5 h-3.5 text-[var(--accent-color)]" />
               <span>EQ &amp; Settings</span>
@@ -790,7 +921,21 @@ export function FullScreenPlayer({
         </div>
       </div>
 
-      {/* Audio Quality & Playback Speed Selector Modal Sheet */}
+      <UpNextDrawer
+        isOpen={showUpNext}
+        onClose={() => setShowUpNext(false)}
+        queue={queue}
+        currentIndex={currentIndex}
+        autoPlayRadio={autoPlayRadio}
+        isFetchingRadio={isFetchingRadio}
+        onToggleAutoPlayRadio={onToggleAutoPlayRadio}
+        onSelectTrack={(t) => {
+          onSelectQueueTrack(t, queue.findIndex((item) => item.id === t.id));
+        }}
+        onReorderQueue={onReorderQueue}
+        onRemoveFromQueue={onRemoveFromQueue}
+      />
+
       {showAudioSettings && (
         <div
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"

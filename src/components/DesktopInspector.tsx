@@ -1,13 +1,17 @@
 import {
+  ArrowDown,
+  ArrowUp,
   Loader2,
   Maximize2,
   Pause,
   Play,
+  Radio,
   Repeat,
   Repeat1,
   Shuffle,
   SkipBack,
   SkipForward,
+  Trash2,
 } from 'lucide-react';
 import type { RepeatMode, Track } from '../types/music';
 import { formatTime } from '../utils/musicLogic';
@@ -24,6 +28,8 @@ interface DesktopInspectorProps {
   shuffle: boolean;
   repeatMode: RepeatMode;
   bitrateLabel: string;
+  autoPlayRadio: boolean;
+  isFetchingRadio: boolean;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -32,6 +38,9 @@ interface DesktopInspectorProps {
   onCycleRepeat: () => void;
   onExpandPlayer: () => void;
   onSelectQueueTrack: (track: Track) => void;
+  onToggleAutoPlayRadio: () => void;
+  onReorderQueue: (fromIndex: number, toIndex: number) => void;
+  onRemoveFromQueue: (index: number) => void;
 }
 
 export function DesktopInspector({
@@ -45,6 +54,8 @@ export function DesktopInspector({
   shuffle,
   repeatMode,
   bitrateLabel,
+  autoPlayRadio,
+  isFetchingRadio,
   onTogglePlay,
   onPrev,
   onNext,
@@ -53,12 +64,17 @@ export function DesktopInspector({
   onCycleRepeat,
   onExpandPlayer,
   onSelectQueueTrack,
+  onToggleAutoPlayRadio,
+  onReorderQueue,
+  onRemoveFromQueue,
 }: DesktopInspectorProps) {
   const safeDuration =
     duration > 0 ? duration : currentTrack?.duration ? currentTrack.duration : 1;
   const clampedTime = Math.min(safeDuration, Math.max(0, currentTime));
   const progressPct = (clampedTime / safeDuration) * 100;
-  const upNext = queue.slice(Math.max(0, currentIndex + 1), currentIndex + 7);
+  const upNextEntries = queue
+    .map((track, idx) => ({ track, idx }))
+    .slice(Math.max(0, currentIndex + 1), currentIndex + 12);
 
   return (
     <aside
@@ -198,44 +214,101 @@ export function DesktopInspector({
             </div>
           </div>
 
-          {/* Up Next Queue */}
+          {/* Up Next Queue + Auto-Play Radio */}
           <section aria-label="Up next queue" className="space-y-2.5 pt-2">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-medium text-[#A1A1AA]">Up Next</h3>
-              <span className="font-mono-tabular text-[11px] text-zinc-500">
-                {upNext.length} queued
-              </span>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-medium text-[#A1A1AA]">Up Next</h3>
+                <span className="font-mono-tabular text-[10px] text-zinc-500">
+                  {Math.max(0, queue.length - currentIndex - 1)} queued
+                  {isFetchingRadio ? ' · Refilling…' : ''}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoPlayRadio}
+                onClick={onToggleAutoPlayRadio}
+                className={`min-h-[28px] px-2.5 py-1 rounded-full text-[10px] font-medium inline-flex items-center gap-1 transition-colors ${
+                  autoPlayRadio
+                    ? 'bg-[var(--accent-color)] text-zinc-950 font-semibold'
+                    : 'bg-zinc-900 text-zinc-400 hairline-border hover:text-zinc-200'
+                }`}
+              >
+                <Radio className="w-3 h-3" />
+                <span>Radio</span>
+              </button>
             </div>
 
-            {upNext.length > 0 ? (
+            {upNextEntries.length > 0 ? (
               <div className="space-y-1">
-                {upNext.map((qTrack) => (
-                  <button
-                    key={qTrack.id}
-                    type="button"
-                    onClick={() => onSelectQueueTrack(qTrack)}
-                    className="w-full flex items-center gap-3 p-2 rounded-xl hover:bg-white/5 transition-colors text-left"
-                  >
-                    <ArtworkImage
-                      src={qTrack.thumbnail}
-                      alt={`${qTrack.title} cover`}
-                      className="w-9 h-9 rounded-lg shrink-0"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-[#FAFAFA] truncate">
-                        {qTrack.title}
-                      </p>
-                      <p className="text-[11px] text-[#A1A1AA] truncate">{qTrack.artist}</p>
+                {upNextEntries.map(({ track: qTrack, idx }) => {
+                  const canMoveUp = idx > currentIndex + 1;
+                  const canMoveDown = idx < queue.length - 1;
+                  return (
+                    <div
+                      key={`${qTrack.id}-${idx}`}
+                      className="flex items-center gap-2 p-1.5 rounded-xl hover:bg-white/5 transition-colors group"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelectQueueTrack(qTrack)}
+                        className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                      >
+                        <ArtworkImage
+                          src={qTrack.thumbnail}
+                          alt={`${qTrack.title} cover`}
+                          className="w-9 h-9 rounded-lg shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-medium text-[#FAFAFA] truncate">
+                            {qTrack.title}
+                          </p>
+                          <p className="text-[11px] text-[#A1A1AA] truncate">
+                            {qTrack.artist}
+                            {qTrack.duration > 0 ? ` · ${formatTime(qTrack.duration)}` : ''}
+                          </p>
+                        </div>
+                      </button>
+
+                      <div className="flex items-center gap-0.5 opacity-80 group-hover:opacity-100 shrink-0">
+                        <button
+                          type="button"
+                          disabled={!canMoveUp}
+                          onClick={() => onReorderQueue(idx, idx - 1)}
+                          aria-label={`Move ${qTrack.title} up`}
+                          className="w-6 h-6 rounded-md flex items-center justify-center text-zinc-500 hover:text-white disabled:opacity-20 disabled:pointer-events-none"
+                        >
+                          <ArrowUp className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canMoveDown}
+                          onClick={() => onReorderQueue(idx, idx + 1)}
+                          aria-label={`Move ${qTrack.title} down`}
+                          className="w-6 h-6 rounded-md flex items-center justify-center text-zinc-500 hover:text-white disabled:opacity-20 disabled:pointer-events-none"
+                        >
+                          <ArrowDown className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveFromQueue(idx)}
+                          aria-label={`Remove ${qTrack.title} from queue`}
+                          className="w-6 h-6 rounded-md flex items-center justify-center text-zinc-500 hover:text-rose-400"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
-                    <span className="font-mono-tabular text-[11px] text-zinc-500">
-                      {formatTime(qTrack.duration)}
-                    </span>
-                  </button>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <p className="text-xs text-zinc-500 py-2">
-                End of current queue. Pick another track to keep listening.
+                {autoPlayRadio
+                  ? 'Smart Radio will auto-queue similar tracks.'
+                  : 'End of current queue. Pick another track to keep listening.'}
               </p>
             )}
           </section>

@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { Check, Plus, ShieldCheck, Trash2, UserPlus, X } from 'lucide-react';
+import { Check, HardDrive, Plus, Trash2, UserPlus, X } from 'lucide-react';
 import type { UserProfile } from '../types/music';
 
 interface ProfileModalProps {
@@ -28,9 +28,14 @@ export function ProfileModal({
   const [newName, setNewName] = useState('');
   const [selectedEmoji, setSelectedEmoji] = useState<string>(AVATAR_EMOJIS[0]);
   const [selectedColor, setSelectedColor] = useState<string>(AVATAR_COLORS[0]);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setConfirmDeleteId(null);
+      return;
+    }
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -43,9 +48,14 @@ export function ProfileModal({
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = newName.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      setErrorMsg('Please enter a profile name.');
+      return;
+    }
+
     onCreateProfile(trimmed, selectedEmoji, selectedColor);
     setNewName('');
+    setErrorMsg(null);
     setShowCreator(false);
   };
 
@@ -65,7 +75,7 @@ export function ProfileModal({
           <div>
             <h2 className="text-lg font-semibold text-[#FAFAFA]">Profiles</h2>
             <p className="text-xs text-[#A1A1AA]">
-              Isolated libraries, downloads, playlists &amp; EQ per user
+              Instant switching · Isolated on-device libraries
             </p>
           </div>
           <button
@@ -78,11 +88,11 @@ export function ProfileModal({
           </button>
         </div>
 
-        {/* Strict Isolation Note */}
+        {/* Pure On-Device Isolation Note */}
         <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-white/[0.03] border border-white/[0.06] text-xs text-zinc-300">
-          <ShieldCheck className="w-4 h-4 text-[var(--accent-color)] shrink-0" />
+          <HardDrive className="w-4 h-4 text-[var(--accent-color)] shrink-0" />
           <span>
-            Each profile uses private isolated storage so personal tracks &amp; history never mix.
+            Each profile keeps its own downloads, playlists, history, and settings on your device.
           </span>
         </div>
 
@@ -90,58 +100,88 @@ export function ProfileModal({
         <div className="space-y-2">
           {profiles.map((profile) => {
             const isActive = profile.id === activeProfileId;
+            const isDeleting = confirmDeleteId === profile.id;
             return (
               <div
                 key={profile.id}
-                className={`flex items-center justify-between gap-3 p-2.5 rounded-2xl transition-colors ${
+                className={`p-2.5 rounded-2xl transition-colors ${
                   isActive
                     ? 'bg-zinc-900 border border-[var(--accent-color)]'
                     : 'bg-zinc-900/50 hover:bg-zinc-900 hairline-border'
                 }`}
               >
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSelectProfile(profile.id);
-                    onClose();
-                  }}
-                  aria-label={`Switch to profile ${profile.name}`}
-                  className="flex items-center gap-3 flex-1 min-w-0 text-left"
-                >
-                  <span
-                    className="w-10 h-10 rounded-xl flex items-center justify-center text-lg shrink-0 shadow-inner"
-                    style={{
-                      backgroundColor: `${profile.avatarColor}22`,
-                      border: `1px solid ${profile.avatarColor}55`,
-                    }}
-                  >
-                    {profile.avatarEmoji}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-[#FAFAFA] truncate">
-                      {profile.name}
-                    </p>
-                    <p className="text-[11px] text-[#A1A1AA]">
-                      {isActive ? 'Active Profile' : 'Tap to switch'}
-                    </p>
-                  </div>
-                  {isActive && (
-                    <span className="px-2 py-0.5 rounded-full bg-[var(--accent-color)]/15 text-[var(--accent-color)] text-[11px] font-medium inline-flex items-center gap-1 shrink-0">
-                      <Check className="w-3 h-3" />
-                      Active
-                    </span>
-                  )}
-                </button>
-
-                {profiles.length > 1 && profile.id !== 'shihab' && profile.id !== 'guest' && (
+                <div className="flex items-center justify-between gap-3">
                   <button
                     type="button"
-                    onClick={() => onDeleteProfile(profile.id)}
-                    aria-label={`Delete profile ${profile.name}`}
-                    className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                    onClick={() => {
+                      if (!isActive) {
+                        onSelectProfile(profile.id);
+                      }
+                      onClose();
+                    }}
+                    aria-label={`Switch to profile ${profile.name}`}
+                    className="flex items-center gap-3 flex-1 min-w-0 text-left"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <span
+                      className="w-10 h-10 rounded-xl flex items-center justify-center text-lg shrink-0 shadow-inner"
+                      style={{
+                        backgroundColor: `${profile.avatarColor}22`,
+                        border: `1px solid ${profile.avatarColor}55`,
+                      }}
+                    >
+                      {profile.avatarEmoji}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-[#FAFAFA] truncate">
+                        {profile.name}
+                      </p>
+                      <p className="text-[11px] text-[#A1A1AA]">
+                        {isActive ? 'Active Profile' : 'Tap to switch instantly'}
+                      </p>
+                    </div>
+                    {isActive && (
+                      <span className="px-2 py-0.5 rounded-full bg-[var(--accent-color)]/15 text-[var(--accent-color)] text-[11px] font-medium inline-flex items-center gap-1 shrink-0">
+                        <Check className="w-3 h-3" />
+                        Active
+                      </span>
+                    )}
                   </button>
+
+                  {profiles.length > 1 && profile.id !== 'shihab' && profile.id !== 'guest' && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(isDeleting ? null : profile.id)}
+                      aria-label={`Delete profile ${profile.name}`}
+                      className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                {isDeleting && (
+                  <div className="mt-2.5 pt-2.5 border-t border-rose-500/20 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-rose-400 font-medium">Remove this profile &amp; its local files?</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-2.5 py-1 rounded-lg bg-zinc-800 text-zinc-300 hover:text-white"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          onDeleteProfile(profile.id);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-medium hover:bg-rose-500"
+                      >
+                        Confirm Delete
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             );
@@ -152,7 +192,10 @@ export function ProfileModal({
         {!showCreator ? (
           <button
             type="button"
-            onClick={() => setShowCreator(true)}
+            onClick={() => {
+              setErrorMsg(null);
+              setShowCreator(true);
+            }}
             className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-zinc-900 hover:bg-zinc-800 hairline-border text-sm font-medium text-[#FAFAFA] inline-flex items-center justify-center gap-2 transition-colors"
           >
             <UserPlus className="w-4 h-4 text-[var(--accent-color)]" />
@@ -173,11 +216,17 @@ export function ProfileModal({
                 maxLength={24}
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                placeholder="e.g. Studio, Workout, Alex…"
+                placeholder="e.g. Studio, Alex, Personal…"
                 autoFocus
                 className="w-full h-10 px-3.5 rounded-xl bg-zinc-950 hairline-border text-sm text-[#FAFAFA] placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[var(--accent-color)]"
               />
             </div>
+
+            {errorMsg && (
+              <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 px-3 py-1.5 rounded-xl">
+                {errorMsg}
+              </p>
+            )}
 
             <div className="space-y-1.5">
               <p className="text-xs font-medium text-[#A1A1AA]">Avatar Icon</p>
@@ -223,7 +272,10 @@ export function ProfileModal({
             <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setShowCreator(false)}
+                onClick={() => {
+                  setErrorMsg(null);
+                  setShowCreator(false);
+                }}
                 className="flex-1 min-h-[40px] rounded-xl bg-zinc-800 text-xs font-medium text-zinc-300 hover:text-white transition-colors"
               >
                 Cancel
@@ -234,7 +286,7 @@ export function ProfileModal({
                 className="flex-1 min-h-[40px] rounded-xl bg-[var(--accent-color)] text-zinc-950 text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-40 transition-opacity"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Create &amp; Switch</span>
+                <span>Create Profile</span>
               </button>
             </div>
           </form>

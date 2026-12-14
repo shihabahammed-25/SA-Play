@@ -1,21 +1,28 @@
 export type AppTab = 'explore' | 'search' | 'library';
 
-export type LibrarySubTab = 'downloaded' | 'liked' | 'playlists';
+export type LibrarySubTab = 'downloaded' | 'liked' | 'playlists' | 'history';
 
 export type MoodFilter =
   | 'All'
-  | 'Bangla Indie'
-  | 'Hindi & Urdu'
-  | 'Chill & Lo-Fi'
-  | 'Latin & Global';
+  | 'Relax'
+  | 'Energize'
+  | 'Feel good'
+  | 'Party'
+  | 'Workout'
+  | 'Romance'
+  | 'Commute'
+  | 'Sad'
+  | 'Focus';
+
+export type PlaybackMediaMode = 'audio' | 'video';
+
+export type TrackSource = 'jiosaavn' | 'youtube';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
 export type AudioQuality = 'high' | 'medium' | 'data-saver';
 
 export type MusicSourceMode = 'all' | 'jiosaavn' | 'youtube';
-
-export type TrackSource = 'jiosaavn' | 'youtube';
 
 export type LyricsLanguageMode = 'original' | 'romanized' | 'en' | 'bn' | 'hi';
 
@@ -48,6 +55,27 @@ export interface UserProfile {
   createdAt: number;
 }
 
+export interface LocalProfilePayload {
+  liked: Track[];
+  playlists: Playlist[];
+  recent: string[];
+  history: Track[];
+  settings: UserSettings;
+  updatedAt: number;
+}
+
+// Kept for optional backup export compatibility
+export interface EncryptedVaultPayload extends LocalProfilePayload {}
+
+export interface DeviceStorageStats {
+  profileUsageBytes: number;
+  allAppUsageBytes: number;
+  deviceQuotaBytes: number;
+  availableBytes: number;
+  isPersistent: boolean;
+  opfsSupported: boolean;
+}
+
 export interface Playlist {
   id: string;
   name: string;
@@ -66,10 +94,12 @@ export interface UserSettings {
   crossfadeGapless: boolean;
   skipInterval: SkipIntervalSeconds;
   accentTheme: AccentThemeId;
+  adaptiveAlbumTheme: boolean;
   amoledPureBlack: boolean;
   playbackSpeed: number;
   sourceMode: MusicSourceMode;
   lyricsLanguage: LyricsLanguageMode;
+  autoPlayRadio: boolean;
 }
 
 export interface StreamVariant {
@@ -89,6 +119,62 @@ export interface Track {
   streamVariants?: StreamVariant[];
   mood?: Exclude<MoodFilter, 'All'>;
   album?: string;
+  videoId?: string;
+  isVideo?: boolean;
+}
+
+export interface HomeCommunityPlaylist {
+  id: string;
+  title: string;
+  subtitle: string;
+  curator: string;
+  coverArt: string;
+  tracks: Track[];
+}
+
+export interface HomeMoodGenreCard {
+  id: string;
+  title: string;
+  subtitle: string;
+  query: string;
+  accentHex: string;
+}
+
+export interface ExploreShelvesData {
+  speedDial: Track[];
+  trendingPlaylists: HomeCommunityPlaylist[];
+  newMusicVideos: Track[];
+  moodsAndGenres: HomeMoodGenreCard[];
+  workoutCardio: Track[];
+  classicHits: Track[];
+}
+
+export interface SearchAlbumItem {
+  id: string;
+  title: string;
+  artist: string;
+  thumbnail: string;
+  query: string;
+}
+
+export interface SearchArtistItem {
+  id: string;
+  name: string;
+  thumbnail: string;
+  subtitle: string;
+}
+
+export interface RichSearchResult {
+  tracks: Track[];
+  videos: Track[];
+  albums: SearchAlbumItem[];
+  artists: SearchArtistItem[];
+  sourceLabel: string;
+}
+
+export interface SearchAutocompleteResult {
+  textSuggestions: string[];
+  previewTracks: Track[];
 }
 
 export interface OfflineTrackRecord {
@@ -119,4 +205,22 @@ export interface ToastMessage {
   id: string;
   message: string;
   tone: 'info' | 'success' | 'warning' | 'error';
+}
+
+export interface MaterialYouPalette {
+  hex: string;
+  rgb: string;
+  surfaceTintHex: string;
+  surfaceTintRgb: string;
+  pillTextHex: string;
+}
+
+export interface ListenTogetherMessage {
+  type: 'sync-state' | 'request-sync' | 'peer-joined' | 'chat-ping';
+  senderId: string;
+  senderName: string;
+  track?: Track | null;
+  isPlaying?: boolean;
+  currentTime?: number;
+  sentAt: number;
 }

@@ -1,10 +1,17 @@
 import type {
   AudioQuality,
+  ExploreShelvesData,
+  HomeCommunityPlaylist,
+  HomeMoodGenreCard,
   LyricLine,
   LyricsLanguageMode,
   MoodFilter,
   MusicSourceMode,
   PipedAudioStream,
+  RichSearchResult,
+  SearchAlbumItem,
+  SearchArtistItem,
+  SearchAutocompleteResult,
   StreamVariant,
   Track,
 } from '../types/music';
@@ -16,14 +23,19 @@ import {
   cleanArtistNameForMatch,
   cleanTrackTitleForMatch,
   decodeHtmlEntities,
+  detectTrackRegionAndSeedQueries,
+  diversifyTracksByArtist,
   extractVideoId,
   getMoodQuery,
+  getPrimaryArtistKey,
+  getTrackDedupeKey,
   isCrossSourceMatch,
   mergeDualEngineTracks,
   parseQualityKbps,
   parseSyncedLyrics,
   selectBestAudioStream,
   selectBestStreamVariant,
+  shuffleArray,
 } from '../utils/musicLogic';
 
 const JIOSAAVN_SEARCH_ENDPOINTS = [
@@ -114,6 +126,13 @@ interface InvidiousSearchItem {
 
 interface PipedStreamResponse {
   audioStreams?: PipedAudioStream[];
+  videoStreams?: Array<{
+    url?: string;
+    format?: string;
+    quality?: string;
+    mimeType?: string;
+    videoOnly?: boolean;
+  }>;
 }
 
 interface InvidiousVideoResponse {
@@ -122,6 +141,11 @@ interface InvidiousVideoResponse {
     type?: string;
     bitrate?: string | number;
     audioQuality?: string;
+  }>;
+  formatStreams?: Array<{
+    url?: string;
+    type?: string;
+    qualityLabel?: string;
   }>;
 }
 
@@ -134,6 +158,12 @@ export interface ResolvedStream {
   url: string;
   mimeType: string;
   bitrateLabel: string;
+}
+
+export interface ResolvedMusicVideo {
+  videoId: string;
+  title: string;
+  directVideoUrl?: string;
 }
 
 function mapSaavnSongToTrack(item: SaavnSongItem, mood?: MoodFilter): Track | null {
@@ -258,16 +288,16 @@ export async function searchYouTubeMusic(
   query: string,
   mood?: MoodFilter,
   limit = 10,
+  filter: 'music_songs' | 'videos' = 'music_songs',
 ): Promise<Track[]> {
   const errors: string[] = [];
 
-  // 1. Try CORS-friendly Piped search instances
   for (const baseUrl of getOrderedHosts(PIPED_INSTANCES, failedYoutubeSearchHosts)) {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), INSTANCE_TIMEOUT_MS);
     try {
       const res = await fetch(
-        `${baseUrl}/search?q=${encodeURIComponent(query)}&filter=music_songs`,
+        `${baseUrl}/search?q=${encodeURIComponent(query)}&filter=${filter}`,
         { signal: controller.signal },
       );
 
@@ -281,16 +311,21 @@ export async function searchYouTubeMusic(
       const items = Array.isArray(data.items) ? data.items : [];
       const tracks: Track[] = items
         .filter((it) => (!it.type || it.type === 'stream') && it.url && it.title)
-        .map((it) => ({
-          id: extractVideoId(it.url as string),
-          title: decodeHtmlEntities(it.title as string),
-          artist: decodeHtmlEntities(it.uploaderName || 'YouTube Music'),
-          duration:
-            typeof it.duration === 'number' && it.duration > 0 ? it.duration : 200,
-          thumbnail: it.thumbnail || '',
-          source: 'youtube' as const,
-          mood: mood && mood !== 'All' ? mood : undefined,
-        }))
+        .map((it) => {
+          const vid = extractVideoId(it.url as string);
+          return {
+            id: vid,
+            videoId: vid,
+            isVideo: filter === 'videos',
+            title: decodeHtmlEntities(it.title as string),
+            artist: decodeHtmlEntities(it.uploaderName || 'YouTube Music'),
+            duration:
+              typeof it.duration === 'number' && it.duration > 0 ? it.duration : 200,
+            thumbnail: it.thumbnail || '',
+            source: 'youtube' as const,
+            mood: mood && mood !== 'All' ? mood : undefined,
+          };
+        })
         .filter((t) => Boolean(t.id))
         .slice(0, limit);
 
@@ -308,7 +343,6 @@ export async function searchYouTubeMusic(
     }
   }
 
-  // 2. Fallback to multi-instance Invidious search
   for (const baseUrl of getOrderedHosts(INVIDIOUS_INSTANCES, failedYoutubeSearchHosts)) {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), INSTANCE_TIMEOUT_MS);
@@ -339,6 +373,8 @@ export async function searchYouTubeMusic(
             '';
           return {
             id: it.videoId as string,
+            videoId: it.videoId as string,
+            isVideo: filter === 'videos',
             title: decodeHtmlEntities(it.title as string),
             artist: decodeHtmlEntities(it.author || 'YouTube Music'),
             duration:
@@ -381,14 +417,13 @@ export async function searchMusic(
   }
 
   if (sourceMode === 'youtube') {
-    const tracks = await searchYouTubeMusic(effectiveQuery, mood, 12);
+    const tracks = await searchYouTubeMusic(effectiveQuery, mood, 12, 'music_songs');
     return { tracks, sourceLabel: 'Global (YouTube)' };
   }
 
-  // Dual-Engine Global Search: query Engine A (JioSaavn) + Engine B (YouTube Music) simultaneously
   const [saavnResult, youtubeResult] = await Promise.allSettled([
     searchJioSaavn(effectiveQuery, mood, 10),
-    searchYouTubeMusic(effectiveQuery, mood, 10),
+    searchYouTubeMusic(effectiveQuery, mood, 10, 'music_songs'),
   ]);
 
   const saavnTracks = saavnResult.status === 'fulfilled' ? saavnResult.value : [];
@@ -421,9 +456,469 @@ export async function searchMusic(
   throw new Error(reasons.join(' · ') || 'No playable tracks returned from either music engine.');
 }
 
-export async function fetchExploreFeed(mood: MoodFilter): Promise<SearchResult> {
-  const query = getMoodQuery(mood);
-  return searchMusic(query, 'all', mood);
+export async function searchMusicRich(
+  query: string,
+  sourceMode: MusicSourceMode = 'all',
+): Promise<RichSearchResult> {
+  const trimmed = query.trim();
+  if (!trimmed) {
+    return { tracks: [], videos: [], albums: [], artists: [], sourceLabel: '' };
+  }
+
+  const [musicRes, videoRes] = await Promise.allSettled([
+    searchMusic(trimmed, sourceMode, 'All'),
+    sourceMode === 'jiosaavn'
+      ? Promise.resolve([])
+      : searchYouTubeMusic(`${trimmed} official music video`, 'All', 8, 'videos').catch(() => []),
+  ]);
+
+  const rawTracks = musicRes.status === 'fulfilled' ? musicRes.value.tracks : [];
+  const sourceLabel = musicRes.status === 'fulfilled' ? musicRes.value.sourceLabel : 'Search';
+  const rawVideos = videoRes.status === 'fulfilled' ? videoRes.value : [];
+
+  if (musicRes.status === 'rejected' && rawVideos.length === 0) {
+    throw musicRes.reason;
+  }
+
+  // Deduplicate repeated identical copies returned by dual-engine search (e.g. 6 copies of "Another Love - Tom Odell")
+  const seenSearchKeys = new Set<string>();
+  const tracks: Track[] = [];
+  for (const t of rawTracks) {
+    const exactTitleKey = cleanTrackTitleForMatch(t.title).toLowerCase();
+    const artistKey = getPrimaryArtistKey(t.artist);
+    const key = `${exactTitleKey}::${artistKey}`;
+    if (seenSearchKeys.has(key)) continue;
+    seenSearchKeys.add(key);
+    tracks.push(t);
+  }
+
+  // Extract unique Albums carousel from returned tracks
+  const albumMap = new Map<string, SearchAlbumItem>();
+  for (const t of tracks) {
+    if (t.album && t.album.trim().length > 1) {
+      const key = t.album.toLowerCase();
+      if (!albumMap.has(key)) {
+        albumMap.set(key, {
+          id: `alb_${key.replace(/[^a-z0-9]/g, '_').slice(0, 24)}`,
+          title: t.album,
+          artist: cleanArtistNameForMatch(t.artist) || t.artist,
+          thumbnail: t.thumbnail,
+          query: `${t.album} ${cleanArtistNameForMatch(t.artist)}`.trim(),
+        });
+      }
+    }
+  }
+
+  // Extract unique Artists carousel from returned tracks
+  const artistMap = new Map<string, SearchArtistItem>();
+  for (const t of tracks) {
+    const primary = cleanArtistNameForMatch(t.artist);
+    const key = getPrimaryArtistKey(primary);
+    if (primary && key !== 'unknown' && !artistMap.has(key)) {
+      artistMap.set(key, {
+        id: `art_${key.replace(/[^a-z0-9]/g, '_').slice(0, 24)}`,
+        name: primary,
+        thumbnail: t.thumbnail,
+        subtitle: t.source === 'jiosaavn' ? 'Artist · HQ Direct' : 'Artist · Global',
+      });
+    }
+  }
+
+  const fallbackVideos =
+    rawVideos.length > 0
+      ? rawVideos
+      : tracks
+          .filter((t) => t.source === 'youtube')
+          .slice(0, 6)
+          .map((t) => ({ ...t, videoId: t.videoId || t.id, isVideo: true }));
+
+  return {
+    tracks,
+    videos: fallbackVideos.slice(0, 8),
+    albums: Array.from(albumMap.values()).slice(0, 8),
+    artists: Array.from(artistMap.values()).slice(0, 8),
+    sourceLabel,
+  };
+}
+
+export async function resolveMusicVideoForTrack(
+  track: Track,
+): Promise<ResolvedMusicVideo> {
+  let videoId = track.videoId || (track.source === 'youtube' ? track.id : '');
+  let title = track.title;
+
+  if (!videoId) {
+    const cleanTitle = cleanTrackTitleForMatch(track.title);
+    const cleanArtist = cleanArtistNameForMatch(track.artist);
+    const query = `${cleanTitle} ${cleanArtist} official music video`.trim();
+    const ytResults = await searchYouTubeMusic(query, undefined, 4, 'videos').catch(() => []);
+    if (ytResults[0]) {
+      videoId = ytResults[0].videoId || ytResults[0].id;
+      title = ytResults[0].title;
+    }
+  }
+
+  if (!videoId) {
+    throw new Error(`No music video found for "${track.title}".`);
+  }
+
+  // Try resolving a direct MP4 stream from Invidious so native <video> works seamlessly, else use embed
+  let directVideoUrl: string | undefined;
+  for (const baseUrl of getOrderedHosts(INVIDIOUS_INSTANCES, failedYoutubeStreamHosts).slice(0, 2)) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3200);
+    try {
+      const res = await fetch(`${baseUrl}/api/v1/videos/${encodeURIComponent(videoId)}`, {
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const data = (await res.json()) as InvidiousVideoResponse;
+        const progressive = (data.formatStreams || []).find(
+          (f) => f.url && f.type?.includes('video/mp4'),
+        );
+        if (progressive?.url) {
+          directVideoUrl = progressive.url;
+          break;
+        }
+      }
+    } catch {
+      // Ignore & fall back to YouTube embed
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  return { videoId, title, directVideoUrl };
+}
+
+const HOME_MOOD_CARDS: HomeMoodGenreCard[] = [
+  { id: 'relax', title: 'Relax & Chill', subtitle: 'Lo-fi, soft acoustic & rain vibes', query: 'Chill Lo-Fi Acoustic Melodies', accentHex: '#2DD4BF' },
+  { id: 'workout', title: 'Workout & Cardio', subtitle: 'High-BPM gym & running anthems', query: 'Workout Gym High Energy Hits', accentHex: '#FB7185' },
+  { id: 'romance', title: 'Romance & Duets', subtitle: 'Warm love songs across Bangla, Hindi & Global', query: 'Romantic Love Songs Hindi Bangla English', accentHex: '#F472B6' },
+  { id: 'focus', title: 'Focus & Deep Work', subtitle: 'Instrumental beats & study electronics', query: 'Deep Focus Instrumental Study Beats', accentHex: '#60A5FA' },
+  { id: 'bangla', title: 'Dhaka Indie Rock', subtitle: 'Meghdol, Artcell, Shironamhin & Coke Studio', query: 'Meghdol Shironamhin Coke Studio Bangla', accentHex: '#34D399' },
+  { id: 'classic', title: 'Classic Evergreen', subtitle: '90s & 2000s timeless favorites', query: '90s Evergreen Classics Hits', accentHex: '#FBBF24' },
+];
+
+async function fetchDiverseShelfPool(
+  queries: string[],
+  maxPerArtist: number,
+  limit: number,
+  mood?: MoodFilter,
+): Promise<Track[]> {
+  const settled = await Promise.allSettled(
+    queries.map((q) => searchMusic(q, 'all', mood ?? 'All').then((r) => r.tracks)),
+  );
+  const raw: Track[] = [];
+  for (const res of settled) {
+    if (res.status === 'fulfilled') {
+      raw.push(...res.value);
+    }
+  }
+  return diversifyTracksByArtist(raw, {
+    maxPerArtist,
+    limit,
+    shuffle: true,
+  });
+}
+
+export async function fetchMultiShelfExploreFeed(
+  mood: MoodFilter,
+  _seedNonce = 0,
+): Promise<ExploreShelvesData> {
+  if (mood !== 'All') {
+    const moodQueryMap: Record<Exclude<MoodFilter, 'All'>, string[]> = {
+      Relax: ['Chill Lo-Fi Acoustic', 'Anuv Jain', 'Minar Rahman', 'Cigarettes After Sex'],
+      Energize: ['The Weeknd Blinding Lights', 'Dua Lipa', 'Pritom Hasan', 'Badshah'],
+      'Feel good': ['Coldplay', 'Ed Sheeran', 'Bruno Mars', 'Coke Studio Bangla'],
+      Party: ['Global Dance Party Hits', 'Pritam Dance Hits', 'Pitbull', 'Dua Lipa'],
+      Workout: ['High Energy Workout Hits', 'Eminem', 'Imagine Dragons', 'Workout Gym Bass'],
+      Romance: ['Arijit Singh Love Songs', 'Atif Aslam', 'Tahsan', 'Ed Sheeran Perfect'],
+      Commute: ['Indie Road Trip Hits', 'Meghdol', 'Post Malone', 'Lord Huron'],
+      Sad: ['Tom Odell Another Love', 'Arijit Singh Sad', 'Odd Signature', 'Lewis Capaldi'],
+      Focus: ['Lo-Fi Study Beats', 'Instrumental Piano Ambient', 'Chillhop Focus'],
+    };
+
+    const queries = shuffleArray(moodQueryMap[mood]);
+    const [poolA, poolB, videosRes] = await Promise.all([
+      fetchDiverseShelfPool(queries.slice(0, 2), 1, 12, mood),
+      fetchDiverseShelfPool(queries.slice(2), 1, 12, mood),
+      searchYouTubeMusic(`${mood} music video`, mood, 8, 'videos').catch(() => []),
+    ]);
+
+    const combined = diversifyTracksByArtist([...poolA, ...poolB], { maxPerArtist: 1, limit: 20 });
+    if (combined.length === 0) {
+      throw new Error(`Could not load ${mood} tracks from music sources.`);
+    }
+
+    const playlists: HomeCommunityPlaylist[] = [
+      {
+        id: `pl_${mood}_1`,
+        title: `${mood} Essential Mix`,
+        subtitle: `${poolA.slice(0, 3).map((t) => cleanArtistNameForMatch(t.artist)).join(', ')}`,
+        curator: 'SA Play Editorial',
+        coverArt: poolA[0]?.thumbnail || combined[0]?.thumbnail || '',
+        tracks: poolA.slice(0, 10),
+      },
+      {
+        id: `pl_${mood}_2`,
+        title: `Deep ${mood} Sessions`,
+        subtitle: `${poolB.slice(0, 3).map((t) => cleanArtistNameForMatch(t.artist)).join(', ')}`,
+        curator: 'Community Picks',
+        coverArt: poolB[0]?.thumbnail || combined[1]?.thumbnail || '',
+        tracks: poolB.slice(0, 10),
+      },
+    ];
+
+    return {
+      speedDial: combined.slice(0, 9),
+      trendingPlaylists: playlists,
+      newMusicVideos: videosRes.slice(0, 8),
+      moodsAndGenres: HOME_MOOD_CARDS,
+      workoutCardio: poolA.slice(0, 8),
+      classicHits: poolB.slice(0, 8),
+    };
+  }
+
+  const banglaQueries = shuffleArray([
+    'Meghdol',
+    'Odd Signature',
+    'Coke Studio Bangla',
+    'Shironamhin',
+    'Tahsan',
+  ]).slice(0, 2);
+  const hindiQueries = shuffleArray([
+    'Arijit Singh',
+    'Atif Aslam',
+    'Pritam',
+    'Coke Studio Pakistan',
+    'Vishal Mishra',
+  ]).slice(0, 2);
+  const globalQueries = shuffleArray([
+    'The Weeknd',
+    'Coldplay',
+    'Billie Eilish',
+    'Ed Sheeran',
+    'Dua Lipa',
+    'Bruno Mars',
+    'Hozier',
+  ]).slice(0, 3);
+  const workoutQueries = ['High Energy Workout Hits', 'Imagine Dragons'];
+  const classicQueries = ['90s Evergreen Hindi Classics', 'Queen Coldplay Classics'];
+
+  const [banglaRes, hindiRes, globalRes, workoutRes, classicRes, videosRes] =
+    await Promise.allSettled([
+      fetchDiverseShelfPool(banglaQueries, 1, 10, 'Relax'),
+      fetchDiverseShelfPool(hindiQueries, 1, 10, 'Romance'),
+      fetchDiverseShelfPool(globalQueries, 1, 12, 'Feel good'),
+      fetchDiverseShelfPool(workoutQueries, 1, 10, 'Workout'),
+      fetchDiverseShelfPool(classicQueries, 1, 10, 'Commute'),
+      searchYouTubeMusic('official music video 2025 2026', 'All', 8, 'videos').catch(() => []),
+    ]);
+
+  const banglaTracks = banglaRes.status === 'fulfilled' ? banglaRes.value : [];
+  const hindiTracks = hindiRes.status === 'fulfilled' ? hindiRes.value : [];
+  const globalTracks = globalRes.status === 'fulfilled' ? globalRes.value : [];
+  const workoutCardio = workoutRes.status === 'fulfilled' ? workoutRes.value : [];
+  const classicHits = classicRes.status === 'fulfilled' ? classicRes.value : [];
+  const newMusicVideos = videosRes.status === 'fulfilled' ? videosRes.value : [];
+
+  const allCombined = [
+    ...banglaTracks,
+    ...hindiTracks,
+    ...globalTracks,
+    ...workoutCardio,
+    ...classicHits,
+  ];
+
+  if (allCombined.length === 0) {
+    throw new Error('Unable to fetch live recommendations from music engines.');
+  }
+
+  const speedDialCandidates = diversifyTracksByArtist(
+    [
+      ...banglaTracks.slice(0, 4),
+      ...hindiTracks.slice(0, 4),
+      ...globalTracks.slice(0, 5),
+      ...classicHits.slice(0, 4),
+    ],
+    { maxPerArtist: 1, excludeEdits: true, limit: 16 },
+  );
+  const seenSpeedDialThumbs = new Set<string>();
+  const speedDial: Track[] = [];
+  for (const t of speedDialCandidates) {
+    const thumbKey = (t.thumbnail || '').split('?')[0];
+    if (thumbKey && seenSpeedDialThumbs.has(thumbKey)) continue;
+    if (thumbKey) seenSpeedDialThumbs.add(thumbKey);
+    speedDial.push(t);
+    if (speedDial.length >= 9) break;
+  }
+  void getTrackDedupeKey;
+
+  const trendingPlaylists: HomeCommunityPlaylist[] = [
+    {
+      id: 'cp_bangla_indie',
+      title: 'Dhaka Indie & Folk Radio',
+      subtitle: 'Meghdol, Odd Signature, Shironamhin & Coke Studio Bangla',
+      curator: 'SA Play Community',
+      coverArt: banglaTracks[0]?.thumbnail || speedDial[0]?.thumbnail || '',
+      tracks: banglaTracks,
+    },
+    {
+      id: 'cp_south_asia',
+      title: 'Soulful Bollywood & Sufi',
+      subtitle: 'Arijit Singh, Atif Aslam, Pritam & Coke Studio',
+      curator: 'Curated Mix',
+      coverArt: hindiTracks[0]?.thumbnail || speedDial[1]?.thumbnail || '',
+      tracks: hindiTracks,
+    },
+    {
+      id: 'cp_global_top',
+      title: 'Global Pop & Indie Wave',
+      subtitle: 'The Weeknd, Coldplay, Billie Eilish, Hozier & Dua Lipa',
+      curator: 'Global Charts',
+      coverArt: globalTracks[0]?.thumbnail || speedDial[2]?.thumbnail || '',
+      tracks: globalTracks,
+    },
+    {
+      id: 'cp_cardio_boost',
+      title: 'Cardio & Gym Pulse',
+      subtitle: 'High-energy beats for intense training',
+      curator: 'Workout Club',
+      coverArt: workoutCardio[0]?.thumbnail || speedDial[3]?.thumbnail || '',
+      tracks: workoutCardio,
+    },
+    {
+      id: 'cp_evergreen',
+      title: 'Evergreen Gold Archive',
+      subtitle: 'Timeless classics that never age',
+      curator: 'Retro Archive',
+      coverArt: classicHits[0]?.thumbnail || speedDial[4]?.thumbnail || '',
+      tracks: classicHits,
+    },
+  ].filter((pl) => pl.tracks.length > 0);
+
+  return {
+    speedDial,
+    trendingPlaylists,
+    newMusicVideos: newMusicVideos.slice(0, 8),
+    moodsAndGenres: HOME_MOOD_CARDS,
+    workoutCardio: workoutCardio.slice(0, 10),
+    classicHits: classicHits.slice(0, 10),
+  };
+}
+
+export async function fetchSmartRadioBatch(
+  seedTrack: Track,
+  playedIds: Set<string>,
+  playedTitleKeys?: Set<string>,
+): Promise<Track[]> {
+  const queries = detectTrackRegionAndSeedQueries(seedTrack);
+  const settled = await Promise.allSettled(
+    queries.map((q) => searchMusic(q, 'all', seedTrack.mood ?? 'All').then((r) => r.tracks)),
+  );
+  const pool: Track[] = [];
+  for (const res of settled) {
+    if (res.status === 'fulfilled') {
+      pool.push(...res.value);
+    }
+  }
+  return diversifyTracksByArtist(pool, {
+    maxPerArtist: 2,
+    limit: 20,
+    excludeIds: playedIds,
+    excludeTitles: playedTitleKeys,
+    seedTrack,
+    shuffle: true,
+  });
+}
+
+function fetchYouTubeSuggestJsonp(query: string): Promise<string[]> {
+  return new Promise((resolve) => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') {
+      resolve([]);
+      return;
+    }
+    const cbName = `__sa_yt_suggest_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const script = document.createElement('script');
+    let settled = false;
+
+    const cleanup = () => {
+      if (script.parentNode) {
+        script.parentNode.removeChild(script);
+      }
+      try {
+        delete (window as unknown as Record<string, unknown>)[cbName];
+      } catch {
+        (window as unknown as Record<string, unknown>)[cbName] = undefined;
+      }
+    };
+
+    const timer = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        resolve([]);
+      }
+    }, 2500);
+
+    (window as unknown as Record<string, unknown>)[cbName] = (data: unknown) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      cleanup();
+      try {
+        if (Array.isArray(data) && Array.isArray(data[1])) {
+          const list = data[1]
+            .map((item: unknown) => (Array.isArray(item) ? String(item[0] ?? '') : String(item ?? '')))
+            .filter(Boolean)
+            .slice(0, 6);
+          resolve(list);
+          return;
+        }
+      } catch {
+        // Ignore
+      }
+      resolve([]);
+    };
+
+    script.onerror = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      cleanup();
+      resolve([]);
+    };
+
+    script.src = `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=${encodeURIComponent(query)}&callback=${cbName}`;
+    document.head.appendChild(script);
+  });
+}
+
+export async function fetchSearchAutocompleteSuggestions(
+  query: string,
+): Promise<SearchAutocompleteResult> {
+  const trimmed = query.trim();
+  if (!trimmed) {
+    return { textSuggestions: [], previewTracks: [] };
+  }
+
+  const [ytSuggestRes, tracksRes] = await Promise.allSettled([
+    fetchYouTubeSuggestJsonp(trimmed),
+    searchJioSaavn(trimmed, undefined, 4).catch(() => []),
+  ]);
+
+  const ytSuggestions = ytSuggestRes.status === 'fulfilled' ? ytSuggestRes.value : [];
+  const mergedTexts = Array.from(
+    new Set(ytSuggestions.map((s) => s.trim()).filter(Boolean)),
+  ).slice(0, 6);
+
+  const previewTracks = tracksRes.status === 'fulfilled' ? tracksRes.value.slice(0, 4) : [];
+
+  return {
+    textSuggestions: mergedTexts,
+    previewTracks,
+  };
 }
 
 async function tryTier2CrossSourceMatch(
@@ -464,7 +959,7 @@ async function tryTier2CrossSourceMatch(
         }
       }
     } catch {
-      // Continue cleanly to next query or Tier 3
+      // Continue cleanly
     }
   }
 
@@ -478,7 +973,6 @@ async function resolveYouTubeAudioStream(
 ): Promise<ResolvedStream> {
   const errors: string[] = [];
 
-  // Tier 3A: Multi-Instance Invidious /api/v1/videos/{videoId} (5s timeout per server)
   for (const baseUrl of getOrderedHosts(INVIDIOUS_INSTANCES, failedYoutubeStreamHosts)) {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), INSTANCE_TIMEOUT_MS);
@@ -532,7 +1026,6 @@ async function resolveYouTubeAudioStream(
     }
   }
 
-  // Tier 3B: Multi-Instance Piped /streams/{videoId} fallback (5s timeout per server)
   for (const baseUrl of getOrderedHosts(PIPED_INSTANCES, failedYoutubeStreamHosts)) {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), INSTANCE_TIMEOUT_MS);
@@ -586,7 +1079,6 @@ export async function resolveTrackAudioStream(
   quality: AudioQuality = 'high',
   excludeUrls: Set<string> = new Set(),
 ): Promise<ResolvedStream> {
-  // Tier 1: Direct HQ Stream from JioSaavn
   if (track.source === 'jiosaavn' && track.streamVariants?.length) {
     const remaining = track.streamVariants.filter((v) => !excludeUrls.has(v.url));
     const chosen = selectBestStreamVariant(remaining, quality);
@@ -598,7 +1090,6 @@ export async function resolveTrackAudioStream(
       };
     }
 
-    // If direct JioSaavn variants were excluded after failure, fall back to YouTube stream
     const ytFallback = await searchYouTubeMusic(
       `${cleanTrackTitleForMatch(track.title)} ${cleanArtistNameForMatch(track.artist)}`,
       undefined,
@@ -610,14 +1101,12 @@ export async function resolveTrackAudioStream(
     throw new Error(`No stream URL available for "${track.title}".`);
   }
 
-  // Tier 2: Smart Cross-Source Audio Match (Global/YouTube -> Reliable JioSaavn 320kbps MP4)
   const crossSource = await tryTier2CrossSourceMatch(track, quality, excludeUrls);
   if (crossSource) {
     return crossSource;
   }
 
-  // Tier 3: Multi-Instance Invidious + Piped Fallback
-  return resolveYouTubeAudioStream(track.id, quality, excludeUrls);
+  return resolveYouTubeAudioStream(track.videoId || track.id, quality, excludeUrls);
 }
 
 export async function fetchTrackAudioBlob(
@@ -661,7 +1150,6 @@ export async function fetchTrackAudioBlob(
               const pct = Math.min(99, Math.max(5, Math.round((receivedBytes / totalBytes) * 100)));
               onProgress?.(pct);
             } else {
-              // Indeterminate smooth ramp capped below 95%
               const estPct = Math.min(92, Math.round(12 + Math.log10(1 + receivedBytes / 65536) * 35));
               onProgress?.(estPct);
             }
@@ -698,7 +1186,6 @@ export async function fetchLyricsForTrack(track: Track): Promise<{
 }> {
   const primaryArtist = track.artist.split(',')[0].split('·')[0].trim();
 
-  // 1. Direct exact lookup on LRCLIB
   try {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 4500);
@@ -719,10 +1206,9 @@ export async function fetchLyricsForTrack(track: Track): Promise<{
       }
     }
   } catch {
-    // Fall through to LRCLIB search endpoint
+    // Fall through
   }
 
-  // 2. Fallback fuzzy search on LRCLIB
   try {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 4500);
@@ -779,7 +1265,6 @@ export async function translateLyricsLines(
     return cached;
   }
 
-  // Deduplicate repeated lines (chorus lines repeat often) and batch by <= 420 raw chars
   const uniqueTexts = Array.from(new Set(lines.map((l) => l.text.trim()).filter(Boolean)));
   const batches: string[][] = [];
   let currentBatch: string[] = [];

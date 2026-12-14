@@ -2,23 +2,33 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ACCENT_THEMES,
+  appendSmartRadioTracks,
   buildSafeAudioFilename,
   cleanArtistNameForMatch,
   cleanTrackTitleForMatch,
   decodeHtmlEntities,
+  detectTrackRegionAndSeedQueries,
+  diversifyTracksByArtist,
   EQ_PRESETS,
   extractVideoId,
   formatBytes,
   formatTime,
+  generateRoomCode,
   getActiveLyricIndex,
   getGreeting,
   getMoodQuery,
   getNextTrackIndex,
+  getPrimaryArtistKey,
   getSeekTargetTime,
+  getTrackDedupeKey,
+  interleaveNoAdjacentArtist,
   isCrossSourceMatch,
   mergeDualEngineTracks,
+  normalizeSongTitleForDedupe,
   parseQualityKbps,
   parseSyncedLyrics,
+  removeQueueItem,
+  reorderQueueItem,
   selectBestAudioStream,
   selectBestStreamVariant,
   shouldHandleGlobalPlaybackShortcut,
@@ -63,9 +73,10 @@ test('formatTime handles seconds, minutes, hours, and edge values', () => {
   assert.equal(formatTime(Number.NaN), '0:00');
 });
 
-test('formatBytes formats KB and MB cleanly', () => {
+test('formatBytes formats KB, MB, and GB cleanly', () => {
   assert.equal(formatBytes(512 * 1024), '512 KB');
   assert.equal(formatBytes(3.5 * 1024 * 1024), '3.5 MB');
+  assert.equal(formatBytes(1.5 * 1024 * 1024 * 1024), '1.50 GB');
 });
 
 test('selectBestAudioStream respects quality and prefers m4a/opus codecs', () => {
@@ -112,10 +123,15 @@ test('getGreeting, getMoodQuery, mergeDualEngineTracks, and buildSafeAudioFilena
   assert.equal(getGreeting(14), 'Good afternoon');
   assert.equal(getGreeting(21), 'Good evening');
   assert.equal(getMoodQuery('All'), 'Global Top Hits 2026');
-  assert.equal(getMoodQuery('Bangla Indie'), 'Meghdol Odd Signature Shironamhin');
-  assert.equal(getMoodQuery('Hindi & Urdu'), 'Arijit Singh Coke Studio Pakistan');
-  assert.equal(getMoodQuery('Chill & Lo-Fi'), 'Chill Lo-Fi Beats');
-  assert.equal(getMoodQuery('Latin & Global'), 'Spanish French Pop Hits');
+  assert.equal(getMoodQuery('Relax'), 'Chill Lo-Fi Acoustic Relaxing Melodies');
+  assert.equal(getMoodQuery('Energize'), 'Upbeat Pop Dance Hits');
+  assert.equal(getMoodQuery('Feel good'), 'Feel Good Indie Pop Classics');
+  assert.equal(getMoodQuery('Party'), 'Global Dance Club Party Hits');
+  assert.equal(getMoodQuery('Workout'), 'High Energy Workout Cardio Hits');
+  assert.equal(getMoodQuery('Romance'), 'Romantic Love Ballads Hindi Bangla English');
+  assert.equal(getMoodQuery('Commute'), 'Road Trip Drive Indie Hits');
+  assert.equal(getMoodQuery('Sad'), 'Heartbreak Sad Soulful Acoustic');
+  assert.equal(getMoodQuery('Focus'), 'Deep Focus Instrumental Study Beats');
 
   const saavn: Track[] = [
     { id: 's1', title: 'Track S1', artist: 'A', duration: 200, thumbnail: '', source: 'jiosaavn' },
@@ -189,4 +205,213 @@ test('Tier 2 cross-source title cleaning, matching, and keyboard shortcut guards
   assert.equal(shouldHandleGlobalPlaybackShortcut({ tagName: 'BODY' }), true);
   assert.equal(shouldHandleGlobalPlaybackShortcut(null), true);
 });
+
+test('Smart Radio diversity prevents same-artist back-to-back and limits per artist', () => {
+  const tracks: Track[] = [
+    { id: '1', title: 'Song A1', artist: 'Arijit Singh', duration: 200, thumbnail: '', source: 'jiosaavn' },
+    { id: '2', title: 'Song A2', artist: 'Arijit Singh, Pritam', duration: 210, thumbnail: '', source: 'jiosaavn' },
+    { id: '3', title: 'Song A3', artist: 'Arijit Singh', duration: 220, thumbnail: '', source: 'jiosaavn' },
+    { id: '4', title: 'Song B1', artist: 'Meghdol', duration: 230, thumbnail: '', source: 'jiosaavn' },
+    { id: '5', title: 'Song C1', artist: 'Atif Aslam', duration: 240, thumbnail: '', source: 'jiosaavn' },
+    { id: '6', title: 'Song D1', artist: 'Coldplay', duration: 250, thumbnail: '', source: 'youtube' },
+  ];
+
+  const diverse = diversifyTracksByArtist(tracks, { maxPerArtist: 1, shuffle: false });
+  assert.equal(diverse.length, 4);
+
+  const interleaved = interleaveNoAdjacentArtist(
+    [tracks[0], tracks[1], tracks[3], tracks[4]],
+    null,
+  );
+  for (let i = 1; i < interleaved.length; i++) {
+    assert.notEqual(
+      getPrimaryArtistKey(interleaved[i].artist),
+      getPrimaryArtistKey(interleaved[i - 1].artist),
+    );
+  }
+});
+
+test('detectTrackRegionAndSeedQueries picks culturally relevant regional peers', () => {
+  const banglaSeeds = detectTrackRegionAndSeedQueries({
+    title: 'Esho Amar Shohore',
+    artist: 'Meghdol',
+    mood: 'Relax',
+  });
+  assert.ok(banglaSeeds.length >= 4);
+  assert.ok(!banglaSeeds.some((s) => s.toLowerCase().includes('meghdol')));
+
+  const hindiSeeds = detectTrackRegionAndSeedQueries({
+    title: 'Kesariya',
+    artist: 'Arijit Singh',
+    mood: 'Romance',
+  });
+  assert.ok(hindiSeeds.length >= 4);
+  assert.ok(!hindiSeeds.some((s) => s.toLowerCase().includes('arijit')));
+
+  const soulfulSeeds = detectTrackRegionAndSeedQueries({
+    title: 'Another Love',
+    artist: 'Tom Odell',
+    mood: 'Sad',
+  });
+  assert.ok(soulfulSeeds.length >= 4);
+  assert.ok(!soulfulSeeds.some((s) => s.toLowerCase().includes('tom odell')));
+});
+
+test('appendSmartRadioTracks never duplicates playedHistory or existing queue tracks', () => {
+  const existing: Track[] = [
+    { id: 't1', title: 'Track 1', artist: 'Meghdol', duration: 200, thumbnail: '', source: 'jiosaavn' },
+  ];
+  const played = new Set(['t1', 't2']);
+  const candidates: Track[] = [
+    { id: 't1', title: 'Track 1', artist: 'Meghdol', duration: 200, thumbnail: '', source: 'jiosaavn' },
+    { id: 't2', title: 'Track 2', artist: 'Artcell', duration: 200, thumbnail: '', source: 'jiosaavn' },
+    { id: 't3', title: 'Track 3', artist: 'Shironamhin', duration: 210, thumbnail: '', source: 'jiosaavn' },
+    { id: 't4', title: 'Track 4', artist: 'Odd Signature', duration: 220, thumbnail: '', source: 'jiosaavn' },
+  ];
+
+  const next = appendSmartRadioTracks(existing, candidates, played, existing[0], 10);
+  const ids = next.map((t) => t.id);
+  assert.deepEqual(ids.includes('t2'), false);
+  assert.equal(ids.filter((id) => id === 't1').length, 1);
+  assert.ok(ids.includes('t3') && ids.includes('t4'));
+});
+
+test('reorderQueueItem and removeQueueItem adjust queue and currentIndex safely', () => {
+  const q: Track[] = [
+    { id: 'a', title: 'A', artist: '1', duration: 100, thumbnail: '', source: 'jiosaavn' },
+    { id: 'b', title: 'B', artist: '2', duration: 100, thumbnail: '', source: 'jiosaavn' },
+    { id: 'c', title: 'C', artist: '3', duration: 100, thumbnail: '', source: 'jiosaavn' },
+  ];
+
+  const reordered = reorderQueueItem(q, 2, 1).queue;
+  assert.deepEqual(
+    reordered.map((t) => t.id),
+    ['a', 'c', 'b'],
+  );
+
+  const removedBefore = removeQueueItem(reordered, 0, 2);
+  assert.equal(removedBefore.queue.length, 2);
+  assert.equal(removedBefore.currentIndex, 1);
+});
+
+test('normalizeSongTitleForDedupe and getTrackDedupeKey strip slowed/reverb/cover/remix duplicates', () => {
+  const expected = 'another love';
+  assert.equal(normalizeSongTitleForDedupe('Another Love', 'Tom Odell'), expected);
+  assert.equal(
+    normalizeSongTitleForDedupe('Another Love (Slowed + Reverb)', 'Tom Odell'),
+    expected,
+  );
+  assert.equal(
+    normalizeSongTitleForDedupe('Another Love (Acoustic)', 'Tom Odell'),
+    expected,
+  );
+  assert.equal(
+    normalizeSongTitleForDedupe('Tom Odell - Another Love [Official Video]', 'Tom Odell'),
+    expected,
+  );
+  assert.equal(
+    getTrackDedupeKey({ title: 'Another Love (Remix)', artist: 'Tom Odell' }),
+    expected,
+  );
+});
+
+test('diversifyTracksByArtist and appendSmartRadioTracks block slowed/reverb/remix duplicates of seed track', () => {
+  const seed: Track = {
+    id: 'seed-1',
+    title: 'Another Love',
+    artist: 'Tom Odell',
+    duration: 244,
+    thumbnail: '',
+    source: 'youtube',
+  };
+  const candidates: Track[] = [
+    {
+      id: 'dup-1',
+      title: 'Another Love (Slowed + Reverb)',
+      artist: 'Slowed Vibes',
+      duration: 280,
+      thumbnail: '',
+      source: 'youtube',
+    },
+    {
+      id: 'dup-2',
+      title: 'Tom Odell - Another Love [Official Video]',
+      artist: 'Tom Odell',
+      duration: 245,
+      thumbnail: '',
+      source: 'youtube',
+    },
+    {
+      id: 'dup-3',
+      title: 'Another Love (Acoustic)',
+      artist: 'Cover Artist',
+      duration: 220,
+      thumbnail: '',
+      source: 'youtube',
+    },
+    {
+      id: 'dup-4',
+      title: 'Memories x Another Love (sped up to perfection)',
+      artist: 'TommyMuzzic',
+      duration: 203,
+      thumbnail: '',
+      source: 'youtube',
+    },
+    {
+      id: 'dup-5',
+      title: 'Apocalypse (Slowed + Reverb)',
+      artist: 'cloud9ine',
+      duration: 395,
+      thumbnail: '',
+      source: 'youtube',
+    },
+    {
+      id: 'ok-1',
+      title: 'The Night We Met',
+      artist: 'Lord Huron',
+      duration: 208,
+      thumbnail: '',
+      source: 'youtube',
+    },
+    {
+      id: 'ok-2',
+      title: 'Someone You Loved',
+      artist: 'Lewis Capaldi',
+      duration: 182,
+      thumbnail: '',
+      source: 'youtube',
+    },
+  ];
+
+  const diverse = diversifyTracksByArtist(candidates, {
+    seedTrack: seed,
+    excludeEdits: true,
+    shuffle: false,
+  });
+  assert.deepEqual(
+    diverse.map((t) => t.id),
+    ['ok-1', 'ok-2'],
+  );
+
+  const appended = appendSmartRadioTracks(
+    [seed],
+    candidates,
+    new Set([seed.id]),
+    seed,
+    10,
+    new Set([getTrackDedupeKey(seed)]),
+  );
+  assert.deepEqual(
+    appended.map((t) => t.id),
+    ['seed-1', 'ok-1', 'ok-2'],
+  );
+});
+
+test('generateRoomCode returns an 8-character uppercase alphanumeric code', () => {
+  const code = generateRoomCode(8);
+  assert.equal(code.length, 8);
+  assert.match(code, /^[A-Z0-9]{8}$/);
+});
+
+
 

@@ -4,12 +4,19 @@ import {
   DownloadCloud,
   HardDrive,
   Heart,
+  History,
   ListMusic,
   Play,
   Plus,
   Trash2,
 } from 'lucide-react';
-import type { LibrarySubTab, OfflineTrackRecord, Playlist, Track } from '../types/music';
+import type {
+  DeviceStorageStats,
+  LibrarySubTab,
+  OfflineTrackRecord,
+  Playlist,
+  Track,
+} from '../types/music';
 import { formatBytes } from '../utils/musicLogic';
 import { ArtworkImage } from './ArtworkImage';
 import { TrackRow } from './TrackRow';
@@ -20,6 +27,8 @@ interface LibraryViewProps {
   offlineRecords: OfflineTrackRecord[];
   likedTracks: Track[];
   playlists: Playlist[];
+  historyTracks: Track[];
+  storageStats?: DeviceStorageStats | null;
   currentTrackId: string | null;
   isPlaying: boolean;
   likedIds: Set<string>;
@@ -37,6 +46,7 @@ interface LibraryViewProps {
   onCreatePlaylist: (name: string) => void;
   onDeletePlaylist: (playlistId: string) => void;
   onRemoveTrackFromPlaylist: (playlistId: string, trackId: string) => void;
+  onClearHistory: () => void;
   onExploreClick: () => void;
 }
 
@@ -46,6 +56,8 @@ export function LibraryView({
   offlineRecords,
   likedTracks,
   playlists,
+  historyTracks,
+  storageStats,
   currentTrackId,
   isPlaying,
   likedIds,
@@ -63,6 +75,7 @@ export function LibraryView({
   onCreatePlaylist,
   onDeletePlaylist,
   onRemoveTrackFromPlaylist,
+  onClearHistory,
   onExploreClick,
 }: LibraryViewProps) {
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
@@ -70,7 +83,12 @@ export function LibraryView({
 
   const totalBytes = offlineRecords.reduce((acc, rec) => acc + rec.sizeBytes, 0);
   const offlineTracks = offlineRecords.map((rec) => rec.track);
-  const displayedTracks = subTab === 'downloaded' ? offlineTracks : likedTracks;
+  const displayedTracks =
+    subTab === 'downloaded'
+      ? offlineTracks
+      : subTab === 'liked'
+        ? likedTracks
+        : historyTracks;
   const activePlaylist = playlists.find((p) => p.id === selectedPlaylistId) ?? null;
 
   const handleCreatePlaylistSubmit = (e: FormEvent) => {
@@ -88,7 +106,7 @@ export function LibraryView({
           Library
         </h1>
         <p className="text-xs text-[#A1A1AA]">
-          Offline-cached audio, favorite tracks &amp; custom playlists
+          On-device offline songs, liked tracks, playlists &amp; listening history
         </p>
       </header>
 
@@ -96,7 +114,7 @@ export function LibraryView({
       <div
         role="tablist"
         aria-label="Library sections"
-        className="grid grid-cols-3 p-1 rounded-2xl bg-zinc-900/90 hairline-border w-full sm:w-auto sm:inline-grid sm:min-w-[440px]"
+        className="grid grid-cols-4 p-1 rounded-2xl bg-zinc-900/90 hairline-border w-full sm:w-auto sm:inline-grid sm:min-w-[520px]"
       >
         <button
           type="button"
@@ -106,7 +124,7 @@ export function LibraryView({
             setSelectedPlaylistId(null);
             onSelectSubTab('downloaded');
           }}
-          className={`min-h-[40px] px-2 sm:px-4 py-2 rounded-xl text-xs font-medium transition-all whitespace-nowrap truncate ${
+          className={`min-h-[40px] px-1.5 sm:px-3 py-2 rounded-xl text-[11px] sm:text-xs font-medium transition-all whitespace-nowrap truncate ${
             subTab === 'downloaded'
               ? 'bg-zinc-800 text-[#FAFAFA] shadow-sm'
               : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
@@ -122,7 +140,7 @@ export function LibraryView({
             setSelectedPlaylistId(null);
             onSelectSubTab('liked');
           }}
-          className={`min-h-[40px] px-2 sm:px-4 py-2 rounded-xl text-xs font-medium transition-all whitespace-nowrap truncate ${
+          className={`min-h-[40px] px-1.5 sm:px-3 py-2 rounded-xl text-[11px] sm:text-xs font-medium transition-all whitespace-nowrap truncate ${
             subTab === 'liked'
               ? 'bg-zinc-800 text-[#FAFAFA] shadow-sm'
               : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
@@ -135,7 +153,7 @@ export function LibraryView({
           role="tab"
           aria-selected={subTab === 'playlists'}
           onClick={() => onSelectSubTab('playlists')}
-          className={`min-h-[40px] px-2 sm:px-4 py-2 rounded-xl text-xs font-medium transition-all whitespace-nowrap truncate ${
+          className={`min-h-[40px] px-1.5 sm:px-3 py-2 rounded-xl text-[11px] sm:text-xs font-medium transition-all whitespace-nowrap truncate ${
             subTab === 'playlists'
               ? 'bg-zinc-800 text-[#FAFAFA] shadow-sm'
               : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
@@ -143,32 +161,95 @@ export function LibraryView({
         >
           Playlists · {playlists.length}
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'history'}
+          onClick={() => {
+            setSelectedPlaylistId(null);
+            onSelectSubTab('history');
+          }}
+          className={`min-h-[40px] px-1.5 sm:px-3 py-2 rounded-xl text-[11px] sm:text-xs font-medium transition-all whitespace-nowrap truncate ${
+            subTab === 'history'
+              ? 'bg-zinc-800 text-[#FAFAFA] shadow-sm'
+              : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
+          }`}
+        >
+          History · {historyTracks.length}
+        </button>
       </div>
 
-      {/* Downloaded & Liked Views */}
+      {/* Downloaded, Liked & History Views */}
       {subTab !== 'playlists' && (
         <>
           {subTab === 'downloaded' && (
-            <div className="flex items-center justify-between px-4 py-3 rounded-2xl glass-surface text-xs text-[#A1A1AA]">
-              <div className="flex items-center gap-2.5">
-                <HardDrive className="w-4 h-4 text-[var(--accent-color)]" aria-hidden="true" />
-                <span>
-                  {offlineRecords.length > 0
-                    ? `${offlineRecords.length} ${offlineRecords.length === 1 ? 'track' : 'tracks'} cached in IndexedDB`
-                    : 'No offline tracks stored yet'}
+            <div className="rounded-2xl material-surface p-4 space-y-2.5 text-xs text-[#A1A1AA]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <HardDrive className="w-4 h-4 text-[var(--accent-color)]" aria-hidden="true" />
+                  <span className="font-semibold text-[#FAFAFA]">Device Internal Storage</span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-[var(--accent-color)]/15 text-[var(--accent-color)] font-mono-tabular text-[10px] font-medium border border-[var(--accent-color)]/30 whitespace-nowrap">
+                  {storageStats?.opfsSupported ? 'OPFS + IndexedDB' : 'On-Device IndexedDB'}
                 </span>
               </div>
-              <span className="font-mono-tabular text-[#FAFAFA]">
-                {formatBytes(totalBytes)}
-              </span>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs">
+                <p className="text-zinc-300">
+                  Saved Offline Audio:{' '}
+                  <span className="font-mono-tabular font-semibold text-[#FAFAFA]">
+                    {formatBytes(totalBytes)}
+                  </span>
+                  {offlineRecords.length > 0 && ` (${offlineRecords.length} tracks)`}
+                </p>
+                {storageStats && (
+                  <p className="text-zinc-400">
+                    Available Internal Storage:{' '}
+                    <span className="font-mono-tabular font-semibold text-[var(--accent-color)]">
+                      {formatBytes(storageStats.availableBytes)}
+                    </span>
+                  </p>
+                )}
+              </div>
+
+              {storageStats && storageStats.deviceQuotaBytes > 0 && (
+                <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden" aria-hidden="true">
+                  <div
+                    className="h-full bg-[var(--accent-color)] rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.max(
+                          1,
+                          (storageStats.allAppUsageBytes / storageStats.deviceQuotaBytes) * 100,
+                        ),
+                      )}%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {subTab === 'history' && historyTracks.length > 0 && (
+            <div className="flex items-center justify-between px-1">
+              <p className="text-xs text-[#A1A1AA]">Recently played on this profile</p>
+              <button
+                type="button"
+                onClick={onClearHistory}
+                className="min-h-[32px] px-3 rounded-full bg-zinc-900 hairline-border hover:bg-zinc-800 text-xs text-zinc-300 hover:text-rose-300 inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear History</span>
+              </button>
             </div>
           )}
 
           {displayedTracks.length > 0 ? (
             <div className="space-y-1">
-              {displayedTracks.map((track) => (
+              {displayedTracks.map((track, idx) => (
                 <TrackRow
-                  key={track.id}
+                  key={`${track.id}-${idx}`}
                   track={track}
                   isActive={currentTrackId === track.id}
                   isPlaying={isPlaying}
@@ -194,20 +275,26 @@ export function LibraryView({
               <div className="w-11 h-11 rounded-2xl bg-zinc-900 hairline-border flex items-center justify-center mx-auto text-zinc-400">
                 {subTab === 'downloaded' ? (
                   <DownloadCloud className="w-5 h-5" />
-                ) : (
+                ) : subTab === 'liked' ? (
                   <Heart className="w-5 h-5" />
+                ) : (
+                  <History className="w-5 h-5" />
                 )}
               </div>
               <div className="space-y-1">
                 <p className="text-sm font-medium text-[#FAFAFA]">
                   {subTab === 'downloaded'
                     ? 'No downloaded tracks yet'
-                    : 'No liked songs yet'}
+                    : subTab === 'liked'
+                      ? 'No liked songs yet'
+                      : 'No listening history yet'}
                 </p>
                 <p className="text-xs text-[#A1A1AA] max-w-xs mx-auto">
                   {subTab === 'downloaded'
-                    ? 'Tap the download icon on any track to cache audio locally for offline playback.'
-                    : 'Tap the heart button on tracks you want to keep close.'}
+                    ? 'Tap the download icon on any track to save audio directly to device storage.'
+                    : subTab === 'liked'
+                      ? 'Tap the heart button on tracks you want to keep close.'
+                      : 'Play any song from Explore or Search to build your private local history.'}
                 </p>
               </div>
               <button

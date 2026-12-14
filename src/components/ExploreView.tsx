@@ -1,75 +1,243 @@
-import { AlertCircle, ChevronRight, Pause, Play, RefreshCw } from 'lucide-react';
-import type { MoodFilter, OfflineTrackRecord, Track } from '../types/music';
+import {
+  AlertCircle,
+  ChevronRight,
+  Disc3,
+  Pause,
+  Play,
+  Radio,
+  RefreshCw,
+  Shuffle,
+  Video,
+} from 'lucide-react';
+import type {
+  ExploreShelvesData,
+  HomeCommunityPlaylist,
+  MoodFilter,
+  OfflineTrackRecord,
+  Track,
+} from '../types/music';
 import { getGreeting, MOOD_FILTERS } from '../utils/musicLogic';
 import { ArtworkImage } from './ArtworkImage';
-import { TrackRow } from './TrackRow';
+import { DownloadActionButton } from './DownloadActionButton';
 
 interface ExploreViewProps {
   selectedMood: MoodFilter;
   onSelectMood: (mood: MoodFilter) => void;
-  tracks: Track[];
+  shelves: ExploreShelvesData;
   isLoading: boolean;
   errorMessage: string | null;
   onRetry: () => void;
+  onRefreshMix: () => void;
   currentTrackId: string | null;
   isPlaying: boolean;
-  likedIds: Set<string>;
   offlineMap: Map<string, OfflineTrackRecord>;
   downloadingIds: Set<string>;
   downloadProgressMap: Map<string, number>;
   onPlayTrack: (track: Track, list: Track[]) => void;
-  onToggleLike: (track: Track) => void;
+  onPlayVideo: (track: Track, list: Track[]) => void;
+  onShuffleSpeedDial: () => void;
+  onPlayCommunityPlaylist: (playlist: HomeCommunityPlaylist) => void;
+  onSelectMoodGenreCard: (query: string) => void;
   onDownload: (track: Track) => void;
-  onSaveToDevice: (track: Track) => void;
   onRemoveDownload: (trackId: string) => void;
-  onPlayNext: (track: Track) => void;
-  onAddToQueue: (track: Track) => void;
-  onAddToPlaylist: (track: Track) => void;
+}
+
+interface HorizontalTrackShelfProps {
+  id: string;
+  title: string;
+  subtitle?: string;
+  tracks: Track[];
+  isLoading: boolean;
+  currentTrackId: string | null;
+  isPlaying: boolean;
+  offlineMap: Map<string, OfflineTrackRecord>;
+  downloadingIds: Set<string>;
+  downloadProgressMap: Map<string, number>;
+  onPlayTrack: (track: Track, list: Track[]) => void;
+  onDownload: (track: Track) => void;
+  onRemoveDownload: (trackId: string) => void;
+}
+
+function HorizontalTrackShelf({
+  id,
+  title,
+  subtitle,
+  tracks,
+  isLoading,
+  currentTrackId,
+  isPlaying,
+  offlineMap,
+  downloadingIds,
+  downloadProgressMap,
+  onPlayTrack,
+  onDownload,
+  onRemoveDownload,
+}: HorizontalTrackShelfProps) {
+  if (!isLoading && tracks.length === 0) return null;
+
+  return (
+    <section aria-labelledby={id} className="space-y-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h2 id={id} className="text-lg font-semibold tracking-tight text-[#FAFAFA] truncate">
+            {title}
+          </h2>
+          {subtitle && <p className="text-[11px] text-[#A1A1AA] truncate">{subtitle}</p>}
+        </div>
+        <span className="text-xs text-[#A1A1AA] inline-flex items-center gap-1 shrink-0">
+          <span>{tracks.length > 0 ? `${tracks.length} tracks` : ''}</span>
+          <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+        </span>
+      </div>
+
+      {isLoading ? (
+        <div className="flex gap-4 overflow-x-auto no-scrollbar">
+          {Array.from({ length: 5 }).map((_, idx) => (
+            <div key={idx} className="w-36 sm:w-44 shrink-0 space-y-2.5">
+              <div className="w-36 h-36 sm:w-44 sm:h-44 rounded-2xl skeleton-shimmer" />
+              <div className="h-3.5 w-28 rounded-md skeleton-shimmer" />
+              <div className="h-3 w-20 rounded-md skeleton-shimmer" />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="flex gap-4 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1">
+          {tracks.map((track) => {
+            const active = currentTrackId === track.id;
+            return (
+              <div
+                key={track.id}
+                className="group relative w-36 sm:w-44 shrink-0 snap-start"
+              >
+                <button
+                  type="button"
+                  onClick={() => onPlayTrack(track, tracks)}
+                  aria-label={`Play ${track.title} by ${track.artist}`}
+                  className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)] rounded-2xl"
+                >
+                  <div
+                    className={`relative w-36 h-36 sm:w-44 sm:h-44 rounded-2xl overflow-hidden bg-zinc-900 transition-all ${
+                      active ? 'ring-2 ring-[var(--accent-color)]' : 'hairline-border'
+                    }`}
+                  >
+                    <ArtworkImage
+                      src={track.thumbnail}
+                      alt={`${track.title} cover art`}
+                      className="w-full h-full"
+                      imgClassName="group-hover:scale-105"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/20" />
+                    <span className="absolute top-2.5 left-2.5 text-[10px] font-mono-tabular uppercase tracking-wide text-zinc-200 bg-black/55 px-1.5 py-0.5 rounded-md backdrop-blur-sm">
+                      {track.source === 'jiosaavn' ? 'HQ' : 'Global'}
+                    </span>
+                    <span
+                      className={`absolute bottom-3 right-3 w-9 h-9 rounded-full flex items-center justify-center shadow-lg transition-all duration-200 ${
+                        active
+                          ? 'bg-[var(--accent-color)] text-zinc-950 opacity-100 scale-100'
+                          : 'bg-zinc-950/85 text-white opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0'
+                      }`}
+                    >
+                      {active && isPlaying ? (
+                        <Pause className="w-4 h-4 fill-current" />
+                      ) : (
+                        <Play className="w-4 h-4 fill-current ml-0.5" />
+                      )}
+                    </span>
+                  </div>
+                  <p
+                    className={`mt-2.5 text-sm font-medium truncate ${
+                      active ? 'text-[var(--accent-color)]' : 'text-[#FAFAFA]'
+                    }`}
+                  >
+                    {track.title}
+                  </p>
+                  <p className="text-xs text-[#A1A1AA] truncate mt-0.5">{track.artist}</p>
+                </button>
+
+                <div className="absolute top-2 right-2 z-10">
+                  <DownloadActionButton
+                    trackTitle={track.title}
+                    isDownloaded={offlineMap.has(track.id)}
+                    isDownloading={downloadingIds.has(track.id)}
+                    progress={downloadProgressMap.get(track.id)}
+                    variant="compact-icon"
+                    className="bg-black/60 backdrop-blur-md"
+                    onDownload={() => onDownload(track)}
+                    onRemoveDownload={() => onRemoveDownload(track.id)}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
 }
 
 export function ExploreView({
   selectedMood,
   onSelectMood,
-  tracks,
+  shelves,
   isLoading,
   errorMessage,
   onRetry,
+  onRefreshMix,
   currentTrackId,
   isPlaying,
-  likedIds,
   offlineMap,
   downloadingIds,
   downloadProgressMap,
   onPlayTrack,
-  onToggleLike,
+  onPlayVideo,
+  onShuffleSpeedDial,
+  onPlayCommunityPlaylist,
+  onSelectMoodGenreCard,
   onDownload,
-  onSaveToDevice,
   onRemoveDownload,
-  onPlayNext,
-  onAddToQueue,
-  onAddToPlaylist,
 }: ExploreViewProps) {
   const greeting = getGreeting(new Date().getHours());
-  const trendingTracks = tracks.slice(0, 8);
-  const quickPicks = tracks.slice(0, 16);
+  const totalTracks =
+    shelves.speedDial.length +
+    shelves.trendingPlaylists.length +
+    shelves.workoutCardio.length +
+    shelves.classicHits.length;
 
   return (
     <div className="space-y-8 pb-6">
-      {/* Minimal Greeting Header */}
+      {/* Greeting Header + Refresh Mix */}
       <header className="flex items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-medium text-[#A1A1AA] mb-1">Global Live Feed</p>
+          <p className="text-xs font-medium text-[#A1A1AA] mb-1 inline-flex items-center gap-1.5">
+            <Radio className="w-3.5 h-3.5 text-[var(--accent-color)]" aria-hidden="true" />
+            <span>YouTube Music Discovery &amp; Radio</span>
+          </p>
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#FAFAFA] text-balance">
             {greeting}
           </h1>
         </div>
+
+        <button
+          type="button"
+          onClick={onRefreshMix}
+          disabled={isLoading}
+          aria-label="Refresh Mix"
+          className="min-h-[38px] px-3.5 py-2 rounded-full material-surface hover:brightness-110 text-xs font-medium text-[#FAFAFA] inline-flex items-center gap-2 transition-all disabled:opacity-50 shrink-0 whitespace-nowrap"
+        >
+          <RefreshCw
+            className={`w-3.5 h-3.5 text-[var(--accent-color)] ${
+              isLoading ? 'animate-spin' : ''
+            }`}
+          />
+          <span>Refresh Mix</span>
+        </button>
       </header>
 
-      {/* Dynamic Global Category Pills */}
+      {/* Mood & Genre Pills */}
       <div
         role="group"
-        aria-label="Global music categories"
-        className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1"
+        aria-label="Mood and genre filters"
+        className="flex items-center gap-2 overflow-x-auto md:overflow-visible md:flex-wrap no-scrollbar pb-1"
       >
         {MOOD_FILTERS.map((mood) => {
           const active = selectedMood === mood;
@@ -79,7 +247,7 @@ export function ExploreView({
               type="button"
               onClick={() => onSelectMood(mood)}
               aria-pressed={active}
-              className={`min-h-[40px] px-4 py-2 rounded-full text-xs font-medium transition-all duration-200 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors duration-500 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)] ${
                 active
                   ? 'bg-[var(--accent-color)] text-zinc-950 font-semibold shadow-sm'
                   : 'bg-zinc-900/80 text-[#A1A1AA] hover:text-[#FAFAFA] hairline-border hover:bg-zinc-800/80'
@@ -92,11 +260,8 @@ export function ExploreView({
       </div>
 
       {/* API Error State */}
-      {!isLoading && errorMessage && tracks.length === 0 ? (
-        <div
-          role="alert"
-          className="rounded-3xl glass-surface p-8 text-center space-y-4"
-        >
+      {!isLoading && errorMessage && totalTracks === 0 ? (
+        <div role="alert" className="rounded-3xl glass-surface p-8 text-center space-y-4">
           <div className="w-11 h-11 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center mx-auto text-rose-400">
             <AlertCircle className="w-5 h-5" />
           </div>
@@ -115,144 +280,333 @@ export function ExploreView({
         </div>
       ) : (
         <>
-          {/* Trending Now Horizontal Scrollable Cards */}
-          <section aria-labelledby="trending-heading" className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2
-                id="trending-heading"
-                className="text-lg font-semibold tracking-tight text-[#FAFAFA]"
+          {/* 1. Speed Dial (3x3 Square Grid + Shuffle Play) */}
+          <section aria-labelledby="speed-dial-heading" className="space-y-3.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h2
+                  id="speed-dial-heading"
+                  className="text-lg font-semibold tracking-tight text-[#FAFAFA]"
+                >
+                  Speed Dial
+                </h2>
+                <p className="text-[11px] text-[#A1A1AA] truncate">
+                  Quick-play 3x3 mix · Tap to stream or cache
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onShuffleSpeedDial}
+                disabled={isLoading || shelves.speedDial.length === 0}
+                aria-label="Shuffle play Speed Dial"
+                className="min-h-[38px] px-4 py-1.5 rounded-full bg-[var(--accent-color)] text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 shadow-lg hover:brightness-105 disabled:opacity-40 transition-all whitespace-nowrap shrink-0"
               >
-                Trending Now
-              </h2>
-              <span className="text-xs text-[#A1A1AA] inline-flex items-center gap-1">
-                {selectedMood === 'All' ? 'Global Mix' : selectedMood}
-                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-              </span>
+                <Shuffle className="w-3.5 h-3.5" />
+                <span>Shuffle Play</span>
+              </button>
             </div>
 
             {isLoading ? (
-              <div className="flex gap-4 overflow-x-auto no-scrollbar">
-                {Array.from({ length: 4 }).map((_, idx) => (
-                  <div key={idx} className="w-40 sm:w-44 shrink-0 space-y-2.5">
-                    <div className="w-40 h-40 sm:w-44 sm:h-44 rounded-2xl skeleton-shimmer" />
-                    <div className="h-3.5 w-32 rounded-md skeleton-shimmer" />
-                    <div className="h-3 w-24 rounded-md skeleton-shimmer" />
-                  </div>
+              <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5">
+                {Array.from({ length: 9 }).map((_, idx) => (
+                  <div key={idx} className="aspect-square rounded-2xl skeleton-shimmer" />
                 ))}
               </div>
             ) : (
-              <div className="flex gap-4 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1">
-                {trendingTracks.map((track) => {
+              <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5">
+                {shelves.speedDial.slice(0, 9).map((track) => {
                   const active = currentTrackId === track.id;
                   return (
-                    <button
+                    <div
                       key={track.id}
-                      type="button"
-                      onClick={() => onPlayTrack(track, tracks)}
-                      aria-label={`Play trending track ${track.title} by ${track.artist}`}
-                      className="group w-40 sm:w-44 shrink-0 snap-start text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded-2xl"
+                      className={`group relative aspect-square rounded-2xl overflow-hidden bg-zinc-900 transition-all duration-300 ${
+                        active
+                          ? 'ring-2 ring-[var(--accent-color)] shadow-[0_8px_28px_rgba(var(--accent-rgb),0.28)]'
+                          : 'hairline-border'
+                      }`}
                     >
-                      <div className="relative w-40 h-40 sm:w-44 sm:h-44 rounded-2xl overflow-hidden hairline-border bg-zinc-900">
+                      <button
+                        type="button"
+                        onClick={() => onPlayTrack(track, shelves.speedDial)}
+                        aria-label={`Play ${track.title} by ${track.artist}`}
+                        className="w-full h-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)]"
+                      >
                         <ArtworkImage
                           src={track.thumbnail}
-                          alt={`${track.title} cover art`}
+                          alt={`${track.title} cover`}
                           className="w-full h-full"
                           imgClassName="group-hover:scale-105"
                         />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent opacity-80" />
-                        <span
-                          className={`absolute top-2.5 left-2.5 px-1.5 py-0.5 rounded text-[10px] font-mono-tabular uppercase tracking-wide backdrop-blur-md border ${
-                            track.source === 'jiosaavn'
-                              ? 'bg-emerald-950/75 text-emerald-300 border-emerald-500/30'
-                              : 'bg-black/65 text-zinc-200 border-white/15'
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/30 to-transparent" />
+
+                        <div
+                          className={`absolute inset-0 flex items-center justify-center transition-opacity ${
+                            active ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
                           }`}
                         >
-                          {track.source === 'jiosaavn' ? 'HQ' : 'Global'}
-                        </span>
-                        <span
-                          className={`absolute bottom-3 right-3 w-10 h-10 rounded-full flex items-center justify-center shadow-lg transition-all duration-200 ${
-                            active
-                              ? 'bg-[var(--accent-color)] text-zinc-950 opacity-100 scale-100'
-                              : 'bg-zinc-950/85 text-white opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0'
-                          }`}
-                        >
-                          {active && isPlaying ? (
-                            <Pause className="w-4 h-4 fill-current" />
-                          ) : (
-                            <Play className="w-4 h-4 fill-current ml-0.5" />
-                          )}
-                        </span>
+                          <span className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[var(--accent-color)] text-zinc-950 flex items-center justify-center shadow-lg">
+                            {active && isPlaying ? (
+                              <Pause className="w-4 h-4 fill-current" />
+                            ) : (
+                              <Play className="w-4 h-4 fill-current ml-0.5" />
+                            )}
+                          </span>
+                        </div>
+
+                        <div className="absolute inset-x-0 bottom-0 p-2 sm:p-3 pointer-events-none">
+                          <p
+                            className={`text-xs sm:text-sm font-semibold truncate leading-tight ${
+                              active ? 'text-[var(--accent-color)]' : 'text-white'
+                            }`}
+                          >
+                            {track.title}
+                          </p>
+                          <p className="text-[10px] sm:text-xs text-zinc-300 truncate mt-0.5">
+                            {track.artist}
+                          </p>
+                        </div>
+                      </button>
+
+                      <div className="absolute top-1.5 right-1.5 z-10">
+                        <DownloadActionButton
+                          trackTitle={track.title}
+                          isDownloaded={offlineMap.has(track.id)}
+                          isDownloading={downloadingIds.has(track.id)}
+                          progress={downloadProgressMap.get(track.id)}
+                          variant="compact-icon"
+                          className="bg-black/60 backdrop-blur-md"
+                          onDownload={() => onDownload(track)}
+                          onRemoveDownload={() => onRemoveDownload(track.id)}
+                        />
                       </div>
-                      <p
-                        className={`mt-2.5 text-sm font-medium truncate ${
-                          active ? 'text-[var(--accent-color)]' : 'text-[#FAFAFA]'
-                        }`}
-                      >
-                        {track.title}
-                      </p>
-                      <p className="text-xs text-[#A1A1AA] truncate mt-0.5">{track.artist}</p>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
             )}
           </section>
 
-          {/* Quick Picks Vertical List */}
-          <section aria-labelledby="quick-picks-heading" className="space-y-3">
-            <div className="flex items-center justify-between">
+          {/* 2. Trending Community Playlists */}
+          {(isLoading || shelves.trendingPlaylists.length > 0) && (
+            <section aria-labelledby="community-playlists-heading" className="space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2
+                    id="community-playlists-heading"
+                    className="text-lg font-semibold tracking-tight text-[#FAFAFA]"
+                  >
+                    Trending Community Playlists
+                  </h2>
+                  <p className="text-[11px] text-[#A1A1AA]">
+                    Multi-artist playlists tailored by region &amp; mood
+                  </p>
+                </div>
+                <Disc3 className="w-4 h-4 text-[var(--accent-color)] shrink-0" />
+              </div>
+
+              {isLoading ? (
+                <div className="flex gap-4 overflow-x-auto no-scrollbar">
+                  {Array.from({ length: 4 }).map((_, idx) => (
+                    <div key={idx} className="w-44 sm:w-52 shrink-0 space-y-2">
+                      <div className="w-44 h-44 sm:w-52 sm:h-52 rounded-2xl skeleton-shimmer" />
+                      <div className="h-3.5 w-32 rounded skeleton-shimmer" />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex gap-4 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1">
+                  {shelves.trendingPlaylists.map((playlist) => (
+                    <button
+                      key={playlist.id}
+                      type="button"
+                      onClick={() => onPlayCommunityPlaylist(playlist)}
+                      aria-label={`Play playlist ${playlist.title}`}
+                      className="group w-44 sm:w-52 shrink-0 snap-start text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)] rounded-2xl"
+                    >
+                      <div className="relative w-44 h-44 sm:w-52 sm:h-52 rounded-2xl overflow-hidden hairline-border bg-zinc-900">
+                        <ArtworkImage
+                          src={playlist.coverArt}
+                          alt={`${playlist.title} playlist cover`}
+                          className="w-full h-full"
+                          imgClassName="group-hover:scale-105"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
+                        <span className="absolute bottom-3 right-3 w-10 h-10 rounded-full bg-[var(--accent-color)] text-zinc-950 flex items-center justify-center shadow-lg opacity-90 group-hover:scale-105 transition-transform">
+                          <Play className="w-4 h-4 fill-current ml-0.5" />
+                        </span>
+                        <div className="absolute bottom-3 left-3 right-14">
+                          <p className="text-[10px] font-mono-tabular uppercase tracking-wider text-zinc-300">
+                            {playlist.tracks.length} tracks
+                          </p>
+                        </div>
+                      </div>
+                      <p className="mt-2 text-sm font-semibold text-[#FAFAFA] truncate">
+                        {playlist.title}
+                      </p>
+                      <p className="text-xs text-[#A1A1AA] truncate">{playlist.subtitle}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 3. New Music Videos (16:9 Stage Cards) */}
+          {(isLoading || shelves.newMusicVideos.length > 0) && (
+            <section aria-labelledby="music-videos-heading" className="space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2
+                    id="music-videos-heading"
+                    className="text-lg font-semibold tracking-tight text-[#FAFAFA]"
+                  >
+                    New Music Videos
+                  </h2>
+                  <p className="text-[11px] text-[#A1A1AA]">
+                    Tap any video to launch synced Video Mode
+                  </p>
+                </div>
+                <Video className="w-4 h-4 text-[var(--accent-color)] shrink-0" />
+              </div>
+
+              {isLoading ? (
+                <div className="flex gap-4 overflow-x-auto no-scrollbar">
+                  {Array.from({ length: 3 }).map((_, idx) => (
+                    <div key={idx} className="w-60 sm:w-72 shrink-0 space-y-2">
+                      <div className="w-60 sm:w-72 aspect-video rounded-2xl skeleton-shimmer" />
+                      <div className="h-3.5 w-40 rounded skeleton-shimmer" />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex gap-4 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1">
+                  {shelves.newMusicVideos.map((videoTrack) => {
+                    const active = currentTrackId === videoTrack.id;
+                    return (
+                      <div
+                        key={videoTrack.id}
+                        className="group relative w-60 sm:w-72 shrink-0 snap-start"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onPlayVideo(videoTrack, shelves.newMusicVideos)}
+                          aria-label={`Watch music video ${videoTrack.title}`}
+                          className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)] rounded-2xl"
+                        >
+                          <div
+                            className={`relative w-60 sm:w-72 aspect-video rounded-2xl overflow-hidden bg-zinc-900 ${
+                              active ? 'ring-2 ring-[var(--accent-color)]' : 'hairline-border'
+                            }`}
+                          >
+                            <ArtworkImage
+                              src={videoTrack.thumbnail}
+                              alt={`${videoTrack.title} video thumbnail`}
+                              className="w-full h-full"
+                              imgClassName="group-hover:scale-105"
+                            />
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/25" />
+                            <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-[10px] font-medium text-white inline-flex items-center gap-1">
+                              <Video className="w-3 h-3 text-[var(--accent-color)]" />
+                              <span>Video</span>
+                            </span>
+                            <span className="absolute inset-0 flex items-center justify-center">
+                              <span className="w-11 h-11 rounded-full bg-black/70 backdrop-blur-md text-white flex items-center justify-center border border-white/20 group-hover:bg-[var(--accent-color)] group-hover:text-zinc-950 transition-colors">
+                                <Play className="w-5 h-5 fill-current ml-0.5" />
+                              </span>
+                            </span>
+                          </div>
+                          <p
+                            className={`mt-2 text-sm font-medium truncate ${
+                              active ? 'text-[var(--accent-color)]' : 'text-[#FAFAFA]'
+                            }`}
+                          >
+                            {videoTrack.title}
+                          </p>
+                          <p className="text-xs text-[#A1A1AA] truncate">{videoTrack.artist}</p>
+                        </button>
+
+                        <div className="absolute top-2 right-2 z-10">
+                          <DownloadActionButton
+                            trackTitle={videoTrack.title}
+                            isDownloaded={offlineMap.has(videoTrack.id)}
+                            isDownloading={downloadingIds.has(videoTrack.id)}
+                            progress={downloadProgressMap.get(videoTrack.id)}
+                            variant="compact-icon"
+                            className="bg-black/65 backdrop-blur-md"
+                            onDownload={() => onDownload(videoTrack)}
+                            onRemoveDownload={() => onRemoveDownload(videoTrack.id)}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 4. Moods & Genres (2-Column Grid Cards) */}
+          <section aria-labelledby="moods-genres-heading" className="space-y-3.5">
+            <div>
               <h2
-                id="quick-picks-heading"
+                id="moods-genres-heading"
                 className="text-lg font-semibold tracking-tight text-[#FAFAFA]"
               >
-                Quick Picks
+                Moods &amp; Genres
               </h2>
-              <span className="font-mono-tabular text-xs text-[#A1A1AA]">
-                {isLoading ? 'Loading…' : `${quickPicks.length} tracks`}
-              </span>
+              <p className="text-[11px] text-[#A1A1AA]">
+                Jump straight into curated global &amp; South Asian collections
+              </p>
             </div>
-
-            {isLoading ? (
-              <div className="space-y-2">
-                {Array.from({ length: 6 }).map((_, idx) => (
-                  <div
-                    key={idx}
-                    className="flex items-center gap-3.5 px-3 py-2.5 rounded-2xl bg-zinc-900/40"
-                  >
-                    <div className="w-12 h-12 rounded-xl skeleton-shimmer shrink-0" />
-                    <div className="flex-1 space-y-2">
-                      <div className="h-3.5 w-48 max-w-full rounded skeleton-shimmer" />
-                      <div className="h-3 w-32 rounded skeleton-shimmer" />
-                    </div>
-                    <div className="h-3 w-10 rounded skeleton-shimmer" />
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="space-y-1">
-                {quickPicks.map((track) => (
-                  <TrackRow
-                    key={track.id}
-                    track={track}
-                    isActive={currentTrackId === track.id}
-                    isPlaying={isPlaying}
-                    isLiked={likedIds.has(track.id)}
-                    isDownloaded={offlineMap.has(track.id)}
-                    isDownloading={downloadingIds.has(track.id)}
-                    downloadProgress={downloadProgressMap.get(track.id)}
-                    onPlay={(t) => onPlayTrack(t, tracks)}
-                    onToggleLike={onToggleLike}
-                    onDownload={onDownload}
-                    onSaveToDevice={onSaveToDevice}
-                    onRemoveDownload={onRemoveDownload}
-                    onPlayNext={onPlayNext}
-                    onAddToQueue={onAddToQueue}
-                    onAddToPlaylist={onAddToPlaylist}
-                  />
-                ))}
-              </div>
-            )}
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              {shelves.moodsAndGenres.map((card) => (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => onSelectMoodGenreCard(card.query)}
+                  className="relative overflow-hidden rounded-2xl p-4 text-left material-surface hover:brightness-110 active:scale-[0.99] transition-all"
+                  style={{ borderLeft: `4px solid ${card.accentHex}` }}
+                >
+                  <p className="text-sm font-semibold text-[#FAFAFA] truncate">{card.title}</p>
+                  <p className="text-[11px] text-[#A1A1AA] line-clamp-2 mt-1">{card.subtitle}</p>
+                </button>
+              ))}
+            </div>
           </section>
+
+          {/* 5. Workout & Cardio */}
+          <HorizontalTrackShelf
+            id="workout-cardio-heading"
+            title="Workout &amp; Cardio"
+            subtitle="High-BPM rhythms for training &amp; running"
+            tracks={shelves.workoutCardio}
+            isLoading={isLoading}
+            currentTrackId={currentTrackId}
+            isPlaying={isPlaying}
+            offlineMap={offlineMap}
+            downloadingIds={downloadingIds}
+            downloadProgressMap={downloadProgressMap}
+            onPlayTrack={onPlayTrack}
+            onDownload={onDownload}
+            onRemoveDownload={onRemoveDownload}
+          />
+
+          {/* 6. Classic & Evergreen Hits */}
+          <HorizontalTrackShelf
+            id="classic-hits-heading"
+            title="Classic &amp; Evergreen Hits"
+            subtitle="Timeless songs loved across generations"
+            tracks={shelves.classicHits}
+            isLoading={isLoading}
+            currentTrackId={currentTrackId}
+            isPlaying={isPlaying}
+            offlineMap={offlineMap}
+            downloadingIds={downloadingIds}
+            downloadProgressMap={downloadProgressMap}
+            onPlayTrack={onPlayTrack}
+            onDownload={onDownload}
+            onRemoveDownload={onRemoveDownload}
+          />
         </>
       )}
     </div>

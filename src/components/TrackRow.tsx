@@ -6,7 +6,6 @@ import {
   Heart,
   ListMusic,
   ListPlus,
-  Loader2,
   MoreVertical,
   Pause,
   Play,
@@ -16,6 +15,7 @@ import {
 import type { Track } from '../types/music';
 import { formatBytes, formatTime } from '../utils/musicLogic';
 import { ArtworkImage } from './ArtworkImage';
+import { DownloadActionButton } from './DownloadActionButton';
 
 interface TrackRowProps {
   track: Track;
@@ -27,6 +27,7 @@ interface TrackRowProps {
   downloadProgress?: number;
   offlineSizeBytes?: number;
   showOfflineBadge?: boolean;
+  compact?: boolean;
   onPlay: (track: Track) => void;
   onToggleLike: (track: Track) => void;
   onDownload: (track: Track) => void;
@@ -48,6 +49,7 @@ export function TrackRow({
   downloadProgress,
   offlineSizeBytes,
   showOfflineBadge = false,
+  compact = false,
   onPlay,
   onToggleLike,
   onDownload,
@@ -76,9 +78,9 @@ export function TrackRow({
 
   return (
     <div
-      className={`group relative flex items-center gap-3 px-3 py-2.5 rounded-2xl transition-all duration-200 ease-out ${
+      className={`group relative flex items-center gap-3 px-3 py-2.5 rounded-2xl transition-all duration-300 ease-out ${
         isActive
-          ? 'bg-zinc-900/90 hairline-border'
+          ? 'material-surface'
           : 'hover:bg-zinc-900/55 border border-transparent'
       }`}
     >
@@ -121,22 +123,17 @@ export function TrackRow({
             {track.title}
           </p>
           <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
-            <span
-              className={`shrink-0 px-1.5 py-[1px] rounded text-[10px] font-mono-tabular uppercase tracking-wide border ${
-                track.source === 'jiosaavn'
-                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
-                  : 'bg-white/[0.05] text-zinc-400 border-white/[0.08]'
-              }`}
-            >
+            <span className="text-[11px] font-mono-tabular uppercase tracking-wide text-zinc-400 shrink-0">
               {sourceTag}
             </span>
+            <span className="text-zinc-600" aria-hidden="true">·</span>
             <p className="text-xs text-[#A1A1AA] truncate">{track.artist}</p>
           </div>
           {showOfflineBadge && isDownloaded && (
             <p className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-color)] font-medium mt-0.5 whitespace-nowrap">
               <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
               <span>
-                Offline Ready{offlineSizeBytes ? ` · ${formatBytes(offlineSizeBytes)}` : ''}
+                Downloaded{offlineSizeBytes ? ` · ${formatBytes(offlineSizeBytes)}` : ''}
               </span>
             </p>
           )}
@@ -144,51 +141,37 @@ export function TrackRow({
       </button>
 
       {/* Duration + Quick Actions */}
-      <div className="flex items-center gap-0.5 shrink-0">
-        <span className="hidden sm:inline-block font-mono-tabular text-xs text-[#A1A1AA] mr-2 min-w-[40px] text-right">
-          {formatTime(track.duration)}
-        </span>
+      <div className="flex items-center gap-1 shrink-0">
+        {!compact && (
+          <span className="hidden sm:inline-block font-mono-tabular text-xs text-[#A1A1AA] mr-1.5 min-w-[40px] text-right">
+            {formatTime(track.duration)}
+          </span>
+        )}
 
-        <button
-          type="button"
-          onClick={() => onToggleLike(track)}
-          aria-label={isLiked ? `Unlike ${track.title}` : `Like ${track.title}`}
-          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-zinc-400 hover:text-white hover:bg-white/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)]"
-        >
-          <Heart
-            className={`w-4 h-4 transition-colors ${
-              isLiked ? 'fill-[var(--accent-color)] text-[var(--accent-color)]' : ''
-            }`}
-          />
-        </button>
+        {!compact && (
+          <button
+            type="button"
+            onClick={() => onToggleLike(track)}
+            aria-label={isLiked ? `Unlike ${track.title}` : `Like ${track.title}`}
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-zinc-400 hover:text-white hover:bg-white/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)]"
+          >
+            <Heart
+              className={`w-4 h-4 transition-colors ${
+                isLiked ? 'fill-[var(--accent-color)] text-[var(--accent-color)]' : ''
+              }`}
+            />
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => (isDownloaded ? onRemoveDownload(track.id) : onDownload(track))}
-          disabled={isDownloading}
-          aria-label={
-            isDownloading
-              ? `Downloading ${track.title} ${downloadProgress ?? 0}%`
-              : isDownloaded
-                ? `Remove offline copy of ${track.title}`
-                : `Download ${track.title} for offline playback`
-          }
-          className="min-w-[40px] min-h-[40px] px-1 flex items-center justify-center rounded-full text-zinc-400 hover:text-white hover:bg-white/5 transition-colors disabled:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-color)]"
-        >
-          {isDownloading ? (
-            typeof downloadProgress === 'number' && downloadProgress > 0 ? (
-              <span className="font-mono-tabular text-[11px] font-semibold text-[var(--accent-color)]">
-                {downloadProgress}%
-              </span>
-            ) : (
-              <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-color)]" />
-            )
-          ) : isDownloaded ? (
-            <Check className="w-4 h-4 text-[var(--accent-color)]" />
-          ) : (
-            <Download className="w-4 h-4" />
-          )}
-        </button>
+        <DownloadActionButton
+          trackTitle={track.title}
+          isDownloaded={isDownloaded}
+          isDownloading={isDownloading}
+          progress={downloadProgress}
+          variant={compact ? 'compact-icon' : 'icon'}
+          onDownload={() => onDownload(track)}
+          onRemoveDownload={() => onRemoveDownload(track.id)}
+        />
 
         <div className="relative" ref={menuRef}>
           <button

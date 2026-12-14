@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
   HardDrive,
+  History,
   Library,
   Search as SearchIcon,
   Settings,
   Timer,
+  Users,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -14,6 +16,8 @@ import { DesktopInspector } from './components/DesktopInspector';
 import { ExploreView } from './components/ExploreView';
 import { FullScreenPlayer } from './components/FullScreenPlayer';
 import { LibraryView } from './components/LibraryView';
+import { ListeningHistoryModal } from './components/ListeningHistoryModal';
+import { ListenTogetherModal } from './components/ListenTogetherModal';
 import { MiniPlayer } from './components/MiniPlayer';
 import { PlaylistModal } from './components/PlaylistModal';
 import { ProfileModal } from './components/ProfileModal';
@@ -27,51 +31,80 @@ import {
   triggerGaplessFadeIn,
 } from './services/audioDsp';
 import {
-  fetchExploreFeed,
+  createListenTogetherSession,
+  type ListenTogetherController,
+} from './services/listenTogether';
+import {
   fetchLyricsForTrack,
+  fetchMultiShelfExploreFeed,
+  fetchSmartRadioBatch,
   fetchTrackAudioBlob,
+  resolveMusicVideoForTrack,
   resolveTrackAudioStream,
-  searchMusic,
+  searchMusicRich,
+  type ResolvedMusicVideo,
 } from './services/musicApi';
 import {
-  clearOfflineTracks,
-  deleteOfflineTrack,
-  getAllOfflineTracks,
-  saveOfflineTrack,
-} from './services/offlineDb';
+  clearVaultTracks,
+  deleteVaultTrack,
+  getDeviceInternalStorageStats,
+  getVaultTracks,
+  loadLocalProfilePayload,
+  requestPersistentDeviceStorage,
+  saveLocalProfilePayload,
+  saveVaultTrack,
+  wipeVaultDatabase,
+} from './services/vaultStorage';
 import type {
   AppTab,
   AudioQuality,
+  DeviceStorageStats,
   EqPresetId,
+  ExploreShelvesData,
+  HomeCommunityPlaylist,
   LibrarySubTab,
+  ListenTogetherMessage,
+  LocalProfilePayload,
   LyricLine,
   MoodFilter,
   MusicSourceMode,
   OfflineTrackRecord,
+  PlaybackMediaMode,
   Playlist,
   RepeatMode,
+  RichSearchResult,
   SleepTimerOption,
   ToastMessage,
   Track,
   UserProfile,
   UserSettings,
 } from './types/music';
+import { extractDominantColor } from './utils/colorExtractor';
 import {
   ACCENT_THEMES,
+  appendSmartRadioTracks,
   buildSafeAudioFilename,
   DEFAULT_PROFILES,
   DEFAULT_USER_SETTINGS,
+  diversifyTracksByArtist,
   EQ_PRESETS,
   formatTime,
+  generateRoomCode,
   getNextTrackIndex,
+  getPrimaryArtistKey,
   getSeekTargetTime,
+  getTrackDedupeKey,
   MOOD_FILTERS,
+  removeQueueItem,
+  reorderQueueItem,
   shouldHandleGlobalPlaybackShortcut,
+  shuffleArray,
   userStorageKey,
 } from './utils/musicLogic';
 
-const STORAGE_PROFILES = 'sa_play_profiles_v1';
-const STORAGE_ACTIVE_PROFILE = 'sa_play_active_user_v1';
+const STORAGE_PROFILES = 'sa_play_profiles_v2';
+const STORAGE_ACTIVE_PROFILE = 'sa_play_active_user_v2';
+const MAX_HISTORY_ITEMS = 50;
 
 function readJsonStorage<T>(key: string, fallback: T): T {
   try {
@@ -83,10 +116,33 @@ function readJsonStorage<T>(key: string, fallback: T): T {
   }
 }
 
+const DEFAULT_EMPTY_SHELVES: ExploreShelvesData = {
+  speedDial: [],
+  trendingPlaylists: [],
+  newMusicVideos: [],
+  moodsAndGenres: [],
+  workoutCardio: [],
+  classicHits: [],
+};
+
+const EMPTY_RICH_SEARCH: RichSearchResult = {
+  tracks: [],
+  videos: [],
+  albums: [],
+  artists: [],
+  sourceLabel: '',
+};
+
 function readInitialProfiles(): UserProfile[] {
   const stored = readJsonStorage<UserProfile[]>(STORAGE_PROFILES, []);
   if (Array.isArray(stored) && stored.length > 0) {
-    return stored;
+    return stored.map((p) => ({
+      id: p.id,
+      name: p.name,
+      avatarEmoji: p.avatarEmoji || '🎧',
+      avatarColor: p.avatarColor || '#10B981',
+      createdAt: p.createdAt || Date.now(),
+    }));
   }
   return DEFAULT_PROFILES;
 }
@@ -103,11 +159,12 @@ function readInitialActiveProfileId(profiles: UserProfile[]): string {
   return profiles[0]?.id || 'shihab';
 }
 
-function loadUserData(userId: string) {
+function loadFallbackLocalUserData(userId: string): LocalProfilePayload {
   const defaultRecent = userId === 'shihab' ? ['Meghdol', 'Arijit Singh'] : [];
   const liked = readJsonStorage<Track[]>(userStorageKey(userId, 'liked'), []);
   const playlists = readJsonStorage<Playlist[]>(userStorageKey(userId, 'playlists'), []);
   const recent = readJsonStorage<string[]>(userStorageKey(userId, 'recent'), defaultRecent);
+  const history = readJsonStorage<Track[]>(userStorageKey(userId, 'history'), []);
   const storedSettings = readJsonStorage<Partial<UserSettings>>(
     userStorageKey(userId, 'settings'),
     {},
@@ -120,7 +177,7 @@ function loadUserData(userId: string) {
         ? (storedSettings.eqBands as UserSettings['eqBands'])
         : DEFAULT_USER_SETTINGS.eqBands,
   };
-  return { liked, playlists, recent, settings };
+  return { liked, playlists, recent, history, settings, updatedAt: Date.now() };
 }
 
 export default function App() {
@@ -129,22 +186,27 @@ export default function App() {
     () => readInitialActiveProfileId(initialProfiles),
     [initialProfiles],
   );
-  const initialUserData = useMemo(() => loadUserData(initialActiveId), [initialActiveId]);
+  const initialFallback = useMemo(
+    () => loadFallbackLocalUserData(initialActiveId),
+    [initialActiveId],
+  );
 
   const [profiles, setProfiles] = useState<UserProfile[]>(initialProfiles);
   const [activeProfileId, setActiveProfileId] = useState<string>(initialActiveId);
-  const hydratedUserIdRef = useRef<string>(initialActiveId);
+  const hydratedUserIdRef = useRef<string>('');
+  const [storageStats, setStorageStats] = useState<DeviceStorageStats | null>(null);
 
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? profiles[0] ?? DEFAULT_PROFILES[0],
     [profiles, activeProfileId],
   );
 
-  // Per-user isolated states
-  const [likedTracks, setLikedTracks] = useState<Track[]>(initialUserData.liked);
-  const [playlists, setPlaylists] = useState<Playlist[]>(initialUserData.playlists);
-  const [recentSearches, setRecentSearches] = useState<string[]>(initialUserData.recent);
-  const [settings, setSettings] = useState<UserSettings>(initialUserData.settings);
+  // Per-user isolated states (100% pure on-device storage, no PIN)
+  const [likedTracks, setLikedTracks] = useState<Track[]>(initialFallback.liked);
+  const [playlists, setPlaylists] = useState<Playlist[]>(initialFallback.playlists);
+  const [recentSearches, setRecentSearches] = useState<string[]>(initialFallback.recent);
+  const [historyTracks, setHistoryTracks] = useState<Track[]>(initialFallback.history);
+  const [settings, setSettings] = useState<UserSettings>(initialFallback.settings);
   const [offlineRecords, setOfflineRecords] = useState<OfflineTrackRecord[]>([]);
 
   // Navigation & Modal state
@@ -153,16 +215,18 @@ export default function App() {
   const [selectedMood, setSelectedMood] = useState<MoodFilter>('All');
   const [isProfileModalOpen, setIsProfileModalOpen] = useState<boolean>(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState<boolean>(false);
+  const [isHistoryModalOpen, setIsHistoryModalOpen] = useState<boolean>(false);
+  const [isListenModalOpen, setIsListenModalOpen] = useState<boolean>(false);
   const [playlistTargetTrack, setPlaylistTargetTrack] = useState<Track | null>(null);
 
-  // Live API Explore & Search state (zero hardcoded demo tracks)
-  const [exploreTracks, setExploreTracks] = useState<Track[]>([]);
+  // Live API Explore & Rich Search state
+  const [exploreShelves, setExploreShelves] = useState<ExploreShelvesData>(DEFAULT_EMPTY_SHELVES);
   const [isLoadingExplore, setIsLoadingExplore] = useState<boolean>(true);
   const [exploreError, setExploreError] = useState<string | null>(null);
   const [exploreReloadNonce, setExploreReloadNonce] = useState<number>(0);
 
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [searchResults, setSearchResults] = useState<Track[]>([]);
+  const [richSearchResult, setRichSearchResult] = useState<RichSearchResult>(EMPTY_RICH_SEARCH);
   const [isLoadingSearch, setIsLoadingSearch] = useState<boolean>(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState<boolean>(false);
@@ -173,7 +237,7 @@ export default function App() {
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
 
-  // Audio player refs (Primary DSP-routed CORS element + silent-guard non-CORS fallback)
+  // Audio / Video Player refs & state
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fallbackAudioRef = useRef<HTMLAudioElement | null>(null);
   const usingFallbackAudioRef = useRef<boolean>(false);
@@ -197,6 +261,32 @@ export default function App() {
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
   const [bitrateLabel, setBitrateLabel] = useState<string>('320kbps · HQ Direct');
   const [isFullPlayerOpen, setIsFullPlayerOpen] = useState<boolean>(false);
+
+  // Audio | Video Mode state
+  const [mediaMode, setMediaMode] = useState<PlaybackMediaMode>('audio');
+  const [resolvedVideo, setResolvedVideo] = useState<ResolvedMusicVideo | null>(null);
+  const [isLoadingVideo, setIsLoadingVideo] = useState<boolean>(false);
+  const [videoError, setVideoError] = useState<string | null>(null);
+
+  // Smart Radio anti-duplicate state
+  const [isFetchingRadio, setIsFetchingRadio] = useState<boolean>(false);
+  const playedHistoryRef = useRef<Set<string>>(new Set());
+  const playedTitleKeysRef = useRef<Set<string>>(new Set());
+  const radioFetchInFlightRef = useRef<boolean>(false);
+  const queueRef = useRef<Track[]>([]);
+  useEffect(() => {
+    queueRef.current = queue;
+  }, [queue]);
+
+  // Listen Together state
+  const listenControllerRef = useRef<ListenTogetherController | null>(null);
+  const suppressListenBroadcastRef = useRef<boolean>(false);
+  const [listenRoomCode, setListenRoomCode] = useState<string | null>(null);
+  const [listenRole, setListenRole] = useState<'host' | 'guest' | null>(null);
+  const [listenStatus, setListenStatus] = useState<
+    'idle' | 'connecting' | 'connected' | 'local-only'
+  >('idle');
+  const [listenPeers, setListenPeers] = useState<string[]>([]);
 
   // Sleep timer
   const [sleepTimerOption, setSleepTimerOption] = useState<SleepTimerOption>('off');
@@ -233,16 +323,54 @@ export default function App() {
     return map;
   }, [offlineRecords]);
 
-  // Apply Accent Theme & AMOLED Pure Black live
+  // Material You Dynamic Album-Art Adaptive Color Engine
   useEffect(() => {
-    const theme = ACCENT_THEMES[settings.accentTheme] ?? ACCENT_THEMES.emerald;
-    document.documentElement.style.setProperty('--accent-color', theme.hex);
-    document.documentElement.style.setProperty('--accent-rgb', theme.rgb);
-    document.documentElement.style.setProperty(
-      '--bg-surface',
-      settings.amoledPureBlack ? '#000000' : '#09090B',
-    );
-  }, [settings.accentTheme, settings.amoledPureBlack]);
+    let cancelled = false;
+    const applyPalette = (
+      hex: string,
+      rgb: string,
+      surfaceTintHex: string,
+      surfaceTintRgb: string,
+      pillText: string,
+    ) => {
+      const root = document.documentElement.style;
+      root.setProperty('--accent-color', hex);
+      root.setProperty('--accent-rgb', rgb);
+      root.setProperty('--material-tint', surfaceTintHex);
+      root.setProperty('--material-tint-rgb', surfaceTintRgb);
+      root.setProperty('--pill-text', pillText);
+      root.setProperty('--bg-surface', settings.amoledPureBlack ? '#000000' : '#09090B');
+    };
+
+    if (settings.adaptiveAlbumTheme && currentTrack) {
+      extractDominantColor(
+        currentTrack.thumbnail,
+        `${currentTrack.title} ${currentTrack.artist}`,
+      ).then((palette) => {
+        if (!cancelled) {
+          applyPalette(
+            palette.hex,
+            palette.rgb,
+            palette.surfaceTintHex,
+            palette.surfaceTintRgb,
+            palette.pillTextHex,
+          );
+        }
+      });
+    } else {
+      const theme = ACCENT_THEMES[settings.accentTheme] ?? ACCENT_THEMES.emerald;
+      applyPalette(theme.hex, theme.rgb, '#121216', '18, 18, 22', '#09090B');
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    currentTrack,
+    settings.accentTheme,
+    settings.adaptiveAlbumTheme,
+    settings.amoledPureBlack,
+  ]);
 
   // Apply Studio DSP EQ & Dynamics settings in real time
   useEffect(() => {
@@ -255,6 +383,11 @@ export default function App() {
     }
   }, [settings]);
 
+  // Request persistent internal storage (OPFS / IndexedDB) once
+  useEffect(() => {
+    requestPersistentDeviceStorage().catch(() => {});
+  }, []);
+
   // Persist profiles list & active profile selection
   useEffect(() => {
     try {
@@ -265,115 +398,104 @@ export default function App() {
     }
   }, [profiles, activeProfileId]);
 
-  // Persist per-user isolated states ONLY when hydratedUserIdRef matches activeProfileId
-  useEffect(() => {
-    if (hydratedUserIdRef.current !== activeProfileId) return;
-    try {
-      localStorage.setItem(
-        userStorageKey(activeProfileId, 'liked'),
-        JSON.stringify(likedTracks),
-      );
-    } catch {
-      // Ignore
-    }
-  }, [activeProfileId, likedTracks]);
-
-  useEffect(() => {
-    if (hydratedUserIdRef.current !== activeProfileId) return;
-    try {
-      localStorage.setItem(
-        userStorageKey(activeProfileId, 'playlists'),
-        JSON.stringify(playlists),
-      );
-    } catch {
-      // Ignore
-    }
-  }, [activeProfileId, playlists]);
-
-  useEffect(() => {
-    if (hydratedUserIdRef.current !== activeProfileId) return;
-    try {
-      localStorage.setItem(
-        userStorageKey(activeProfileId, 'recent'),
-        JSON.stringify(recentSearches),
-      );
-    } catch {
-      // Ignore
-    }
-  }, [activeProfileId, recentSearches]);
-
-  useEffect(() => {
-    if (hydratedUserIdRef.current !== activeProfileId) return;
-    try {
-      localStorage.setItem(
-        userStorageKey(activeProfileId, 'settings'),
-        JSON.stringify(settings),
-      );
-    } catch {
-      // Ignore
-    }
-  }, [activeProfileId, settings]);
-
-  // Hydrate per-user offline IndexedDB tracks when activeProfileId changes
+  // Hydrate active profile instantly from isolated IndexedDB partition (zero PIN lock)
   useEffect(() => {
     let cancelled = false;
-    getAllOfflineTracks(activeProfileId).then((records) => {
-      if (!cancelled) {
-        setOfflineRecords(records);
-      }
-    });
+    hydratedUserIdRef.current = '';
+
+    async function hydrateProfile() {
+      const localState = await loadLocalProfilePayload(activeProfileId);
+      if (cancelled) return;
+
+      const resolved = localState || loadFallbackLocalUserData(activeProfileId);
+      setLikedTracks(Array.isArray(resolved.liked) ? resolved.liked : []);
+      setPlaylists(Array.isArray(resolved.playlists) ? resolved.playlists : []);
+      setRecentSearches(Array.isArray(resolved.recent) ? resolved.recent : []);
+      setHistoryTracks(Array.isArray(resolved.history) ? resolved.history : []);
+      setSettings({
+        ...DEFAULT_USER_SETTINGS,
+        ...(resolved.settings || {}),
+        eqBands:
+          Array.isArray(resolved.settings?.eqBands) && resolved.settings.eqBands.length === 5
+            ? resolved.settings.eqBands
+            : DEFAULT_USER_SETTINGS.eqBands,
+      });
+
+      const tracks = await getVaultTracks(activeProfileId);
+      if (cancelled) return;
+      setOfflineRecords(tracks);
+
+      const stats = await getDeviceInternalStorageStats(activeProfileId);
+      if (cancelled) return;
+      setStorageStats(stats);
+
+      hydratedUserIdRef.current = activeProfileId;
+    }
+
+    void hydrateProfile();
+
     return () => {
       cancelled = true;
     };
   }, [activeProfileId]);
 
-  // Switch active user profile safely with strict isolation
+  // Save profile state automatically into isolated IndexedDB partition
+  useEffect(() => {
+    if (hydratedUserIdRef.current !== activeProfileId) return;
+    let cancelled = false;
+    const payload: LocalProfilePayload = {
+      liked: likedTracks,
+      playlists,
+      recent: recentSearches,
+      history: historyTracks,
+      settings,
+      updatedAt: Date.now(),
+    };
+
+    saveLocalProfilePayload(activeProfileId, payload)
+      .then(() => {
+        if (!cancelled) {
+          getDeviceInternalStorageStats(activeProfileId).then((stats) => {
+            if (!cancelled) setStorageStats(stats);
+          });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProfileId, historyTracks, likedTracks, playlists, recentSearches, settings]);
+
+  // Instant Profile Switcher (no PIN prompt)
   const handleSelectProfile = useCallback(
     (nextUserId: string) => {
       if (nextUserId === activeProfileId) return;
-      const targetProfile = profiles.find((p) => p.id === nextUserId);
-      if (!targetProfile) return;
-
-      // Clear transient download progress & load target user's isolated state
-      const nextData = loadUserData(nextUserId);
-      hydratedUserIdRef.current = nextUserId;
+      const target = profiles.find((p) => p.id === nextUserId);
+      if (!target) return;
       setActiveProfileId(nextUserId);
-      setLikedTracks(nextData.liked);
-      setPlaylists(nextData.playlists);
-      setRecentSearches(nextData.recent);
-      setSettings(nextData.settings);
-      setOfflineRecords([]);
-      setSearchQuery('');
-      setSearchResults([]);
-      setHasSearched(false);
-      pushToast(`Switched to ${targetProfile.avatarEmoji} ${targetProfile.name}`, 'info');
+      pushToast(`Switched to ${target.avatarEmoji} ${target.name}`, 'success');
     },
     [activeProfileId, profiles, pushToast],
   );
 
+  // Instant Profile Creation (no PIN required)
   const handleCreateProfile = useCallback(
     (name: string, emoji: string, color: string) => {
       const id = `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-      const created: UserProfile = {
+      const newProfile: UserProfile = {
         id,
         name: name.trim(),
         avatarEmoji: emoji,
         avatarColor: color,
         createdAt: Date.now(),
       };
-      setProfiles((prev) => [...prev, created]);
-
-      const nextData = loadUserData(id);
-      hydratedUserIdRef.current = id;
+      const updated = [...profiles, newProfile];
+      setProfiles(updated);
       setActiveProfileId(id);
-      setLikedTracks(nextData.liked);
-      setPlaylists(nextData.playlists);
-      setRecentSearches(nextData.recent);
-      setSettings(nextData.settings);
-      setOfflineRecords([]);
-      pushToast(`Created profile "${created.name}"`, 'success');
+      pushToast(`Created profile ${emoji} ${newProfile.name}`, 'success');
     },
-    [pushToast],
+    [profiles, pushToast],
   );
 
   const handleDeleteProfile = useCallback(
@@ -382,38 +504,40 @@ export default function App() {
       const target = profiles.find((p) => p.id === userId);
       if (!target) return;
 
-      // Purge isolated storage for deleted profile
-      try {
-        localStorage.removeItem(userStorageKey(userId, 'liked'));
-        localStorage.removeItem(userStorageKey(userId, 'playlists'));
-        localStorage.removeItem(userStorageKey(userId, 'recent'));
-        localStorage.removeItem(userStorageKey(userId, 'settings'));
-      } catch {
-        // Ignore
-      }
-      await clearOfflineTracks(userId).catch(() => {});
-
+      await wipeVaultDatabase(userId).catch(() => {});
       const remaining = profiles.filter((p) => p.id !== userId);
       setProfiles(remaining);
       if (activeProfileId === userId && remaining[0]) {
-        const nextData = loadUserData(remaining[0].id);
-        hydratedUserIdRef.current = remaining[0].id;
         setActiveProfileId(remaining[0].id);
-        setLikedTracks(nextData.liked);
-        setPlaylists(nextData.playlists);
-        setRecentSearches(nextData.recent);
-        setSettings(nextData.settings);
       }
-      pushToast(`Deleted profile "${target.name}"`, 'info');
+      pushToast(`Deleted profile "${target.name}" & freed storage`, 'info');
     },
     [activeProfileId, profiles, pushToast],
   );
+
+  const handleWipeProfileStorage = useCallback(async () => {
+    const targetId = activeProfileId;
+    try {
+      await wipeVaultDatabase(targetId);
+      setLikedTracks([]);
+      setPlaylists([]);
+      setRecentSearches([]);
+      setHistoryTracks([]);
+      setOfflineRecords([]);
+      setSettings(DEFAULT_USER_SETTINGS);
+      const stats = await getDeviceInternalStorageStats(targetId);
+      setStorageStats(stats);
+      pushToast(`Wiped local storage for ${activeProfile.name}`, 'info');
+    } catch {
+      pushToast('Failed to wipe local storage', 'error');
+    }
+  }, [activeProfile.name, activeProfileId, pushToast]);
 
   // Network listeners
   useEffect(() => {
     const onOnline = () => {
       setIsOnline(true);
-      pushToast('Back online — global streaming restored', 'success');
+      pushToast('Back online — streaming restored', 'success');
     };
     const onOffline = () => {
       setIsOnline(false);
@@ -465,7 +589,7 @@ export default function App() {
     [pushToast],
   );
 
-  // Fetch dynamic global Explore feed on initial load and category change
+  // Fetch Material You YouTube Music-style Explore feed
   useEffect(() => {
     let cancelled = false;
 
@@ -478,17 +602,21 @@ export default function App() {
     setIsLoadingExplore(true);
     setExploreError(null);
 
-    fetchExploreFeed(selectedMood)
-      .then((res) => {
+    fetchMultiShelfExploreFeed(selectedMood, exploreReloadNonce)
+      .then((shelves) => {
         if (cancelled) return;
-        setExploreTracks(res.tracks);
-        setQueue((prev) => (prev.length === 0 ? res.tracks : prev));
+        setExploreShelves(shelves);
+        const initialQueue = diversifyTracksByArtist(
+          [...shelves.speedDial, ...shelves.workoutCardio, ...shelves.classicHits],
+          { maxPerArtist: 2, limit: 20, shuffle: false },
+        );
+        setQueue((prev) => (prev.length === 0 ? initialQueue : prev));
       })
       .catch((err) => {
         if (cancelled) return;
         const message =
-          err instanceof Error ? err.message : 'Unable to fetch trending tracks.';
-        setExploreTracks([]);
+          err instanceof Error ? err.message : 'Unable to fetch recommendations.';
+        setExploreShelves(DEFAULT_EMPTY_SHELVES);
         setExploreError(message);
         pushToast(message, 'error');
       })
@@ -501,12 +629,12 @@ export default function App() {
     };
   }, [selectedMood, exploreReloadNonce, pushToast]);
 
-  // Dual-Engine Global Search
+  // Rich Search (Tracks + Videos + Albums + Artists)
   const runSearch = useCallback(
     async (term: string, recordRecent = false, modeOverride?: MusicSourceMode) => {
       const trimmed = term.trim();
       if (!trimmed) {
-        setSearchResults([]);
+        setRichSearchResult(EMPTY_RICH_SEARCH);
         setHasSearched(false);
         setSearchError(null);
         return;
@@ -522,7 +650,7 @@ export default function App() {
       }
 
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        setSearchResults([]);
+        setRichSearchResult(EMPTY_RICH_SEARCH);
         setHasSearched(true);
         setSearchError('You are offline. Connect to the internet to search.');
         pushToast('Offline — search unavailable', 'warning');
@@ -533,11 +661,11 @@ export default function App() {
       setSearchError(null);
       setHasSearched(true);
       try {
-        const res = await searchMusic(trimmed, modeOverride ?? settings.sourceMode, 'All');
-        setSearchResults(res.tracks);
+        const res = await searchMusicRich(trimmed, modeOverride ?? settings.sourceMode);
+        setRichSearchResult(res);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Search failed.';
-        setSearchResults([]);
+        setRichSearchResult(EMPTY_RICH_SEARCH);
         setSearchError(message);
         pushToast(message, 'error');
       } finally {
@@ -550,7 +678,7 @@ export default function App() {
   useEffect(() => {
     if (activeTab !== 'search') return;
     if (!searchQuery.trim()) {
-      setSearchResults([]);
+      setRichSearchResult(EMPTY_RICH_SEARCH);
       setHasSearched(false);
       setSearchError(null);
       return;
@@ -589,6 +717,30 @@ export default function App() {
     };
   }, [currentTrack]);
 
+  // Broadcast Listen Together state helper
+  const broadcastRoomState = useCallback(
+    (track: Track | null, playing: boolean, position: number) => {
+      if (suppressListenBroadcastRef.current || !listenControllerRef.current) return;
+      listenControllerRef.current.broadcast({
+        type: 'sync-state',
+        senderId: activeProfile.id,
+        senderName: activeProfile.name,
+        track,
+        isPlaying: playing,
+        currentTime: position,
+        sentAt: Date.now(),
+      });
+    },
+    [activeProfile.id, activeProfile.name],
+  );
+
+  // Record Listening History locally on active profile
+  const recordTrackHistory = useCallback((track: Track) => {
+    setHistoryTracks((prev) =>
+      [track, ...prev.filter((t) => t.id !== track.id)].slice(0, MAX_HISTORY_ITEMS),
+    );
+  }, []);
+
   // Play real stream URL or offline IndexedDB Blob via Web Audio Studio DSP + CORS fallback
   const startTrackPlayback = useCallback(
     async (
@@ -598,6 +750,7 @@ export default function App() {
       forceNonCorsFallback = false,
       presetStreamUrl?: string,
       presetBitrateLabel?: string,
+      startAtSeconds = 0,
     ) => {
       const primaryAudio = audioRef.current;
       const fallbackAudio = fallbackAudioRef.current;
@@ -607,15 +760,16 @@ export default function App() {
       if (!isRetry && !forceNonCorsFallback) {
         failedStreamUrlsRef.current = new Set();
         retryCountForTrackRef.current = 0;
-        setCurrentTime(0);
+        setCurrentTime(startAtSeconds);
+        recordTrackHistory(track);
       }
 
-      // Pause both audio elements before switching sources
       primaryAudio.pause();
       fallbackAudio?.pause();
 
       usingFallbackAudioRef.current = Boolean(forceNonCorsFallback && fallbackAudio);
-      const activeAudio = usingFallbackAudioRef.current && fallbackAudio ? fallbackAudio : primaryAudio;
+      const activeAudio =
+        usingFallbackAudioRef.current && fallbackAudio ? fallbackAudio : primaryAudio;
 
       setIsBuffering(true);
       setDuration(track.duration || 0);
@@ -636,7 +790,7 @@ export default function App() {
             const objUrl = URL.createObjectURL(offlineEntry.blob);
             activeObjectUrlRef.current = objUrl;
             srcUrl = objUrl;
-            label = 'Offline Ready · Local Cache';
+            label = 'Downloaded · On-Device';
           } else {
             if (typeof navigator !== 'undefined' && !navigator.onLine) {
               throw new Error('You are offline. Play saved tracks from Library → Offline.');
@@ -665,33 +819,42 @@ export default function App() {
 
         activeAudio.src = srcUrl;
         activeAudio.playbackRate = settings.playbackSpeed;
+        if (startAtSeconds > 0) {
+          activeAudio.currentTime = startAtSeconds;
+        }
 
         await activeAudio.play();
         if (reqId === playbackRequestIdRef.current) {
           setIsPlaying(true);
+          broadcastRoomState(track, true, startAtSeconds);
         }
       } catch (err) {
         if (reqId !== playbackRequestIdRef.current) return;
         const offlineEntry = offlineMap.get(track.id);
 
-        // If CORS-enabled DSP element failed to load a remote URL, retry once on non-CORS fallback audio
         if (!usingFallbackAudioRef.current && !offlineEntry && srcUrl && fallbackAudio) {
-          startTrackPlayback(track, qualityOverride, isRetry, true, srcUrl, label);
+          startTrackPlayback(
+            track,
+            qualityOverride,
+            isRetry,
+            true,
+            srcUrl,
+            label,
+            startAtSeconds,
+          );
           return;
         }
 
         if (!offlineEntry && retryCountForTrackRef.current < 1 && navigator.onLine) {
           if (srcUrl) failedStreamUrlsRef.current.add(srcUrl);
           retryCountForTrackRef.current += 1;
-          startTrackPlayback(track, qualityOverride, true, false);
+          startTrackPlayback(track, qualityOverride, true, false, undefined, undefined, startAtSeconds);
           return;
         }
 
         setIsPlaying(false);
         const msg =
-          err instanceof Error
-            ? err.message
-            : `Failed to play "${track.title}".`;
+          err instanceof Error ? err.message : `Failed to play "${track.title}".`;
         pushToast(`Playback failed: ${msg}`, 'error');
       } finally {
         if (reqId === playbackRequestIdRef.current) {
@@ -699,7 +862,7 @@ export default function App() {
         }
       }
     },
-    [offlineMap, pushToast, settings],
+    [broadcastRoomState, offlineMap, pushToast, recordTrackHistory, settings],
   );
 
   const handleAudioElementError = useCallback(
@@ -708,7 +871,6 @@ export default function App() {
       const activeAudio = getActiveAudio();
       if (!currentTrack) return;
 
-      // If primary CORS DSP element errored on remote stream, fall back seamlessly to non-CORS element
       if (
         !isFallbackElement &&
         activeAudio?.src &&
@@ -757,82 +919,299 @@ export default function App() {
     ],
   );
 
+  // Resolve Music Video whenever mediaMode === 'video' and currentTrack changes
+  useEffect(() => {
+    if (mediaMode !== 'video' || !currentTrack) {
+      setResolvedVideo(null);
+      setVideoError(null);
+      setIsLoadingVideo(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingVideo(true);
+    setVideoError(null);
+    setResolvedVideo(null);
+
+    // Pause audio element while Video stage plays to prevent double audio
+    audioRef.current?.pause();
+    fallbackAudioRef.current?.pause();
+
+    resolveMusicVideoForTrack(currentTrack)
+      .then((res) => {
+        if (!cancelled) {
+          setResolvedVideo(res);
+          setIsPlaying(true);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setVideoError(err instanceof Error ? err.message : 'Unable to find music video.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingVideo(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mediaMode, currentTrack]);
+
+  // Toggle Audio <-> Video mode with timestamp sync
+  const handleChangeMediaMode = useCallback(
+    (nextMode: PlaybackMediaMode) => {
+      if (nextMode === mediaMode) return;
+      setMediaMode(nextMode);
+      if (nextMode === 'audio' && currentTrack) {
+        startTrackPlayback(
+          currentTrack,
+          settings.audioQuality,
+          false,
+          false,
+          undefined,
+          undefined,
+          Math.max(0, Math.floor(currentTime)),
+        );
+      }
+    },
+    [currentTime, currentTrack, mediaMode, settings.audioQuality, startTrackPlayback],
+  );
+
+  // Smart Radio Refiller with title + slowed/reverb/remix deduplication
+  const refillSmartRadioQueue = useCallback(
+    async (seedTrack: Track, autoAdvanceOnComplete = false) => {
+      if (!settings.autoPlayRadio || radioFetchInFlightRef.current) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+      radioFetchInFlightRef.current = true;
+      setIsFetchingRadio(true);
+      try {
+        const candidates = await fetchSmartRadioBatch(
+          seedTrack,
+          playedHistoryRef.current,
+          playedTitleKeysRef.current,
+        );
+        if (candidates.length > 0) {
+          const prevQueue = queueRef.current;
+          const prevLen = prevQueue.length;
+          const updated = appendSmartRadioTracks(
+            prevQueue,
+            candidates,
+            playedHistoryRef.current,
+            seedTrack,
+            18,
+            playedTitleKeysRef.current,
+          );
+          queueRef.current = updated;
+          setQueue(updated);
+          if (autoAdvanceOnComplete && updated.length > prevLen) {
+            const nextTrack = updated[prevLen];
+            playedHistoryRef.current.add(nextTrack.id);
+            const nextKey = getTrackDedupeKey(nextTrack);
+            if (nextKey) playedTitleKeysRef.current.add(nextKey);
+            setCurrentIndex(prevLen);
+            if (mediaMode === 'audio') {
+              startTrackPlayback(nextTrack);
+            } else {
+              recordTrackHistory(nextTrack);
+            }
+          }
+        }
+      } catch {
+        // Non-blocking background enrichment
+      } finally {
+        radioFetchInFlightRef.current = false;
+        setIsFetchingRadio(false);
+      }
+    },
+    [mediaMode, recordTrackHistory, settings.autoPlayRadio, startTrackPlayback],
+  );
+
+  useEffect(() => {
+    if (!settings.autoPlayRadio || !currentTrack) return;
+    const remainingCount = queue.length - 1 - currentIndex;
+    if (remainingCount <= 3 && !radioFetchInFlightRef.current) {
+      void refillSmartRadioQueue(currentTrack, false);
+    }
+  }, [currentIndex, currentTrack, queue.length, refillSmartRadioQueue, settings.autoPlayRadio]);
+
   const handlePlayTrack = useCallback(
-    (track: Track, list?: Track[]) => {
+    (track: Track, list?: Track[], openInVideoMode = false, preferRadioQueue = false) => {
       const activeAudio = getActiveAudio();
-      if (currentTrack?.id === track.id && activeAudio?.src) {
+      if (!openInVideoMode && mediaMode === 'audio' && currentTrack?.id === track.id && activeAudio?.src) {
         if (isPlaying) {
           activeAudio.pause();
           setIsPlaying(false);
+          broadcastRoomState(track, false, activeAudio.currentTime);
         } else {
-          if (!usingFallbackAudioRef.current) {
-            resumeAudioDsp(activeAudio);
-          }
+          if (!usingFallbackAudioRef.current) resumeAudioDsp(activeAudio);
           activeAudio
             .play()
-            .then(() => setIsPlaying(true))
-            .catch(() => {
-              startTrackPlayback(track);
-            });
+            .then(() => {
+              setIsPlaying(true);
+              broadcastRoomState(track, true, activeAudio.currentTime);
+            })
+            .catch(() => startTrackPlayback(track));
         }
         return;
       }
 
-      const nextQueue = list && list.length > 0 ? list : queue.length > 0 ? queue : [track];
-      const idx = nextQueue.findIndex((item) => item.id === track.id);
-      if (idx >= 0) {
+      playedHistoryRef.current.add(track.id);
+      const seedTitleKey = getTrackDedupeKey(track);
+      if (seedTitleKey) playedTitleKeysRef.current.add(seedTitleKey);
+
+      let nextQueue: Track[];
+      if (list && list.length > 1 && !(preferRadioQueue && settings.autoPlayRadio)) {
+        const remainingPool = list.filter((item) => {
+          if (item.id === track.id) return false;
+          // Exclude duplicate / slowed / reverb / remix / cover copies of the clicked song!
+          if (seedTitleKey && getTrackDedupeKey(item) === seedTitleKey) return false;
+          return true;
+        });
+
+        const seedArtistKey = getPrimaryArtistKey(track.artist);
+        const distinctArtists = new Set(list.map((t) => getPrimaryArtistKey(t.artist))).size;
+
+        const candidatePool =
+          settings.autoPlayRadio && distinctArtists <= 2
+            ? remainingPool.filter((t) => getPrimaryArtistKey(t.artist) !== seedArtistKey)
+            : remainingPool;
+
+        const diversifiedRest = diversifyTracksByArtist(candidatePool, {
+          maxPerArtist: 2,
+          seedTrack: track,
+          shuffle: false,
+        });
+        nextQueue = [track, ...diversifiedRest];
+        queueRef.current = nextQueue;
         setQueue(nextQueue);
+        setCurrentIndex(0);
+      } else if (queue.some((item) => item.id === track.id)) {
+        const idx = queue.findIndex((item) => item.id === track.id);
+        nextQueue = queue;
         setCurrentIndex(idx);
       } else {
-        setQueue([track, ...nextQueue]);
+        nextQueue = [track];
+        queueRef.current = nextQueue;
+        setQueue(nextQueue);
         setCurrentIndex(0);
       }
-      startTrackPlayback(track);
+
+      if (openInVideoMode) {
+        setMediaMode('video');
+        setIsFullPlayerOpen(true);
+        recordTrackHistory(track);
+        broadcastRoomState(track, true, 0);
+      } else {
+        setMediaMode('audio');
+        startTrackPlayback(track);
+      }
+
+      if (settings.autoPlayRadio && nextQueue.length < 15) {
+        void refillSmartRadioQueue(track, false);
+      }
     },
-    [currentTrack, getActiveAudio, isPlaying, queue, startTrackPlayback],
+    [
+      broadcastRoomState,
+      currentTrack,
+      getActiveAudio,
+      isPlaying,
+      mediaMode,
+      queue,
+      recordTrackHistory,
+      refillSmartRadioQueue,
+      settings.autoPlayRadio,
+      startTrackPlayback,
+    ],
   );
 
   const handleTogglePlay = useCallback(() => {
     const activeAudio = getActiveAudio();
     if (!currentTrack) {
-      if (exploreTracks.length > 0) {
-        handlePlayTrack(exploreTracks[0], exploreTracks);
+      const seedList =
+        exploreShelves.speedDial.length > 0
+          ? exploreShelves.speedDial
+          : exploreShelves.classicHits;
+      if (seedList.length > 0) {
+        handlePlayTrack(seedList[0], seedList);
       }
+      return;
+    }
+    if (mediaMode === 'video') {
+      setIsPlaying((prev) => !prev);
       return;
     }
     if (!activeAudio) return;
     if (isPlaying) {
       activeAudio.pause();
       setIsPlaying(false);
+      broadcastRoomState(currentTrack, false, activeAudio.currentTime);
     } else if (activeAudio.src) {
-      if (!usingFallbackAudioRef.current) {
-        resumeAudioDsp(activeAudio);
-      }
+      if (!usingFallbackAudioRef.current) resumeAudioDsp(activeAudio);
       activeAudio
         .play()
-        .then(() => setIsPlaying(true))
-        .catch(() => {
-          startTrackPlayback(currentTrack);
-        });
+        .then(() => {
+          setIsPlaying(true);
+          broadcastRoomState(currentTrack, true, activeAudio.currentTime);
+        })
+        .catch(() => startTrackPlayback(currentTrack));
     } else {
       startTrackPlayback(currentTrack);
     }
-  }, [currentTrack, exploreTracks, getActiveAudio, handlePlayTrack, isPlaying, startTrackPlayback]);
+  }, [
+    broadcastRoomState,
+    currentTrack,
+    exploreShelves.classicHits,
+    exploreShelves.speedDial,
+    getActiveAudio,
+    handlePlayTrack,
+    isPlaying,
+    mediaMode,
+    startTrackPlayback,
+  ]);
 
   const handleNext = useCallback(() => {
     if (queue.length === 0) return;
     const activeAudio = getActiveAudio();
-    if (repeatMode === 'one' && activeAudio) {
+    if (repeatMode === 'one' && activeAudio && mediaMode === 'audio') {
       activeAudio.currentTime = 0;
       activeAudio.play().then(() => setIsPlaying(true)).catch(() => {});
       return;
     }
+
+    const isAtEnd = !shuffle && repeatMode === 'off' && currentIndex >= queue.length - 1;
+    if (isAtEnd && settings.autoPlayRadio && currentTrack) {
+      void refillSmartRadioQueue(currentTrack, true);
+      return;
+    }
+
     const nextIdx = getNextTrackIndex(currentIndex, queue.length, shuffle, repeatMode, 'next');
     if (nextIdx >= 0 && queue[nextIdx]) {
+      const nextTrack = queue[nextIdx];
+      playedHistoryRef.current.add(nextTrack.id);
+      const nextKey = getTrackDedupeKey(nextTrack);
+      if (nextKey) playedTitleKeysRef.current.add(nextKey);
       setCurrentIndex(nextIdx);
-      startTrackPlayback(queue[nextIdx]);
+      if (mediaMode === 'audio') {
+        startTrackPlayback(nextTrack);
+      } else {
+        recordTrackHistory(nextTrack);
+      }
     }
-  }, [currentIndex, getActiveAudio, queue, repeatMode, shuffle, startTrackPlayback]);
+  }, [
+    currentIndex,
+    currentTrack,
+    getActiveAudio,
+    mediaMode,
+    queue,
+    recordTrackHistory,
+    refillSmartRadioQueue,
+    repeatMode,
+    settings.autoPlayRadio,
+    shuffle,
+    startTrackPlayback,
+  ]);
 
   const handleTrackEnded = useCallback(() => {
     if (sleepTimerOption === 'end-of-track') {
@@ -847,7 +1226,7 @@ export default function App() {
 
   const handlePrev = useCallback(() => {
     const activeAudio = getActiveAudio();
-    if (activeAudio && activeAudio.currentTime > 4) {
+    if (mediaMode === 'audio' && activeAudio && activeAudio.currentTime > 4) {
       activeAudio.currentTime = 0;
       setCurrentTime(0);
       return;
@@ -855,19 +1234,38 @@ export default function App() {
     if (queue.length === 0) return;
     const prevIdx = getNextTrackIndex(currentIndex, queue.length, shuffle, repeatMode, 'prev');
     if (prevIdx >= 0 && queue[prevIdx]) {
+      const prevTrack = queue[prevIdx];
+      playedHistoryRef.current.add(prevTrack.id);
       setCurrentIndex(prevIdx);
-      startTrackPlayback(queue[prevIdx]);
+      if (mediaMode === 'audio') {
+        startTrackPlayback(prevTrack);
+      } else {
+        recordTrackHistory(prevTrack);
+      }
     }
-  }, [currentIndex, getActiveAudio, queue, repeatMode, shuffle, startTrackPlayback]);
+  }, [
+    currentIndex,
+    getActiveAudio,
+    mediaMode,
+    queue,
+    recordTrackHistory,
+    repeatMode,
+    shuffle,
+    startTrackPlayback,
+  ]);
 
   const handleSeek = useCallback(
     (seconds: number) => {
       const activeAudio = getActiveAudio();
-      if (!activeAudio) return;
-      activeAudio.currentTime = seconds;
+      if (activeAudio && mediaMode === 'audio') {
+        activeAudio.currentTime = seconds;
+      }
       setCurrentTime(seconds);
+      if (currentTrack) {
+        broadcastRoomState(currentTrack, isPlaying, seconds);
+      }
     },
-    [getActiveAudio],
+    [broadcastRoomState, currentTrack, getActiveAudio, isPlaying, mediaMode],
   );
 
   const handleSkipRelative = useCallback(
@@ -879,11 +1277,11 @@ export default function App() {
           : duration > 0
             ? duration
             : currentTrack?.duration || 0;
-      const baseTime = activeAudio ? activeAudio.currentTime : currentTime;
+      const baseTime = activeAudio && mediaMode === 'audio' ? activeAudio.currentTime : currentTime;
       const target = getSeekTargetTime(baseTime, total, deltaSeconds);
       handleSeek(target);
     },
-    [currentTime, currentTrack?.duration, duration, getActiveAudio, handleSeek],
+    [currentTime, currentTrack?.duration, duration, getActiveAudio, handleSeek, mediaMode],
   );
 
   const handleCycleRepeat = useCallback(() => {
@@ -898,14 +1296,15 @@ export default function App() {
           patch.audioQuality &&
           patch.audioQuality !== prev.audioQuality &&
           currentTrack &&
-          !offlineMap.has(currentTrack.id)
+          !offlineMap.has(currentTrack.id) &&
+          mediaMode === 'audio'
         ) {
           startTrackPlayback(currentTrack, patch.audioQuality);
         }
         return next;
       });
     },
-    [currentTrack, offlineMap, startTrackPlayback],
+    [currentTrack, mediaMode, offlineMap, startTrackPlayback],
   );
 
   const handleSelectEqPreset = useCallback((presetId: EqPresetId) => {
@@ -923,14 +1322,125 @@ export default function App() {
     setSettings((prev) => {
       const nextBands = [...prev.eqBands] as UserSettings['eqBands'];
       nextBands[bandIndex] = gainDb;
-      return {
-        ...prev,
-        eqBands: nextBands,
-      };
+      return { ...prev, eqBands: nextBands };
     });
   }, []);
 
-  // MediaSession API true background playback + lock-screen seek controls
+  // Listen Together Room Setup & Handlers
+  const startListenSession = useCallback(
+    (code: string, role: 'host' | 'guest') => {
+      listenControllerRef.current?.close();
+      const controller = createListenTogetherSession(
+        code,
+        role,
+        activeProfile.id,
+        activeProfile.name,
+        {
+          onStatusChange: (st) => setListenStatus(st),
+          onPeersChange: (list) => setListenPeers(list),
+          onMessage: (msg: ListenTogetherMessage) => {
+            if (msg.type === 'request-sync' && role === 'host') {
+              const activeAudio = getActiveAudio();
+              controller.broadcast({
+                type: 'sync-state',
+                senderId: activeProfile.id,
+                senderName: activeProfile.name,
+                track: currentTrack,
+                isPlaying,
+                currentTime: activeAudio ? activeAudio.currentTime : currentTime,
+                sentAt: Date.now(),
+              });
+              return;
+            }
+            if (msg.type === 'sync-state' && msg.track) {
+              suppressListenBroadcastRef.current = true;
+              const incomingTrack = msg.track;
+              if (!currentTrack || currentTrack.id !== incomingTrack.id) {
+                setQueue((prev) =>
+                  prev.some((t) => t.id === incomingTrack.id)
+                    ? prev
+                    : [incomingTrack, ...prev],
+                );
+                setCurrentIndex(0);
+                startTrackPlayback(
+                  incomingTrack,
+                  undefined,
+                  false,
+                  false,
+                  undefined,
+                  undefined,
+                  msg.currentTime || 0,
+                );
+              } else {
+                const activeAudio = getActiveAudio();
+                if (activeAudio && typeof msg.currentTime === 'number') {
+                  if (Math.abs(activeAudio.currentTime - msg.currentTime) > 2.5) {
+                    activeAudio.currentTime = msg.currentTime;
+                    setCurrentTime(msg.currentTime);
+                  }
+                }
+                if (typeof msg.isPlaying === 'boolean' && activeAudio) {
+                  if (msg.isPlaying && activeAudio.paused) {
+                    activeAudio.play().then(() => setIsPlaying(true)).catch(() => {});
+                  } else if (!msg.isPlaying && !activeAudio.paused) {
+                    activeAudio.pause();
+                    setIsPlaying(false);
+                  }
+                }
+              }
+              window.setTimeout(() => {
+                suppressListenBroadcastRef.current = false;
+              }, 300);
+            }
+          },
+        },
+      );
+      listenControllerRef.current = controller;
+      setListenRoomCode(controller.roomCode);
+      setListenRole(role);
+    },
+    [
+      activeProfile.id,
+      activeProfile.name,
+      currentTime,
+      currentTrack,
+      getActiveAudio,
+      isPlaying,
+      startTrackPlayback,
+    ],
+  );
+
+  const handleHostListenRoom = useCallback(() => {
+    const code = generateRoomCode(8);
+    startListenSession(code, 'host');
+    pushToast(`Hosting Listen Together room ${code}`, 'success');
+  }, [pushToast, startListenSession]);
+
+  const handleJoinListenRoom = useCallback(
+    (code: string) => {
+      startListenSession(code, 'guest');
+      pushToast(`Joined Listen Together room ${code}`, 'success');
+    },
+    [pushToast, startListenSession],
+  );
+
+  const handleLeaveListenRoom = useCallback(() => {
+    listenControllerRef.current?.close();
+    listenControllerRef.current = null;
+    setListenRoomCode(null);
+    setListenRole(null);
+    setListenStatus('idle');
+    setListenPeers([]);
+    pushToast('Left Listen Together room', 'info');
+  }, [pushToast]);
+
+  useEffect(() => {
+    return () => {
+      listenControllerRef.current?.close();
+    };
+  }, []);
+
+  // MediaSession API background playback
   useEffect(() => {
     if (!currentTrack || typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
       return;
@@ -940,15 +1450,9 @@ export default function App() {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: currentTrack.title,
         artist: currentTrack.artist,
-        album: currentTrack.album || 'SA Play Audio',
+        album: currentTrack.album || 'SA Play',
         artwork: currentTrack.thumbnail
-          ? [
-              {
-                src: currentTrack.thumbnail,
-                sizes: '500x500',
-                type: 'image/jpeg',
-              },
-            ]
+          ? [{ src: currentTrack.thumbnail, sizes: '500x500', type: 'image/jpeg' }]
           : [],
       });
 
@@ -966,12 +1470,10 @@ export default function App() {
       navigator.mediaSession.setActionHandler('previoustrack', handlePrev);
       navigator.mediaSession.setActionHandler('nexttrack', handleNext);
       navigator.mediaSession.setActionHandler('seekbackward', (details) => {
-        const offset = details.seekOffset || settings.skipInterval;
-        handleSkipRelative(-offset);
+        handleSkipRelative(-(details.seekOffset || settings.skipInterval));
       });
       navigator.mediaSession.setActionHandler('seekforward', (details) => {
-        const offset = details.seekOffset || settings.skipInterval;
-        handleSkipRelative(offset);
+        handleSkipRelative(details.seekOffset || settings.skipInterval);
       });
       navigator.mediaSession.setActionHandler('seekto', (details) => {
         if (typeof details.seekTime === 'number') {
@@ -991,15 +1493,11 @@ export default function App() {
     settings.skipInterval,
   ]);
 
-  // Keep lock-screen playbackState & positionState synced for iOS/Android background play
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     try {
       navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
-      if (
-        currentTrack &&
-        typeof navigator.mediaSession.setPositionState === 'function'
-      ) {
+      if (currentTrack && typeof navigator.mediaSession.setPositionState === 'function') {
         const activeAudio = getActiveAudio();
         const total =
           activeAudio && Number.isFinite(activeAudio.duration) && activeAudio.duration > 0
@@ -1019,20 +1517,21 @@ export default function App() {
     } catch {
       // Ignore unsupported positionState values
     }
-  }, [
-    currentTime,
-    currentTrack,
-    duration,
-    getActiveAudio,
-    isPlaying,
-    settings.playbackSpeed,
-  ]);
+  }, [currentTime, currentTrack, duration, getActiveAudio, isPlaying, settings.playbackSpeed]);
 
-  // Desktop & Tablet Keyboard Shortcuts: Space (Play/Pause), Left/Right Arrows (-/+ skipInterval)
+  // Desktop & Tablet Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (isProfileModalOpen || isSettingsModalOpen || playlistTargetTrack) return;
+      if (
+        isProfileModalOpen ||
+        isSettingsModalOpen ||
+        isHistoryModalOpen ||
+        isListenModalOpen ||
+        playlistTargetTrack
+      ) {
+        return;
+      }
       if (!shouldHandleGlobalPlaybackShortcut(e.target as HTMLElement | null)) return;
 
       if (e.code === 'Space' || e.key === ' ') {
@@ -1052,6 +1551,8 @@ export default function App() {
   }, [
     handleSkipRelative,
     handleTogglePlay,
+    isHistoryModalOpen,
+    isListenModalOpen,
     isProfileModalOpen,
     isSettingsModalOpen,
     playlistTargetTrack,
@@ -1084,7 +1585,39 @@ export default function App() {
     [pushToast],
   );
 
-  // Like / Unlike (strictly per user)
+  const handleReorderQueue = useCallback((fromIndex: number, toIndex: number) => {
+    setQueue((prev) => reorderQueueItem(prev, fromIndex, toIndex).queue);
+  }, []);
+
+  const handleRemoveFromQueue = useCallback(
+    (removeIndex: number) => {
+      setQueue((prev) => {
+        const res = removeQueueItem(prev, removeIndex, currentIndex);
+        setCurrentIndex(res.currentIndex);
+        return res.queue;
+      });
+    },
+    [currentIndex],
+  );
+
+  const handleSelectQueueIndex = useCallback(
+    (track: Track, index: number) => {
+      if (index >= 0 && index < queue.length) {
+        playedHistoryRef.current.add(track.id);
+        setCurrentIndex(index);
+        if (mediaMode === 'audio') {
+          startTrackPlayback(track);
+        } else {
+          recordTrackHistory(track);
+        }
+      } else {
+        handlePlayTrack(track, queue);
+      }
+    },
+    [handlePlayTrack, mediaMode, queue, recordTrackHistory, startTrackPlayback],
+  );
+
+  // Like / Unlike
   const handleToggleLike = useCallback(
     (track: Track) => {
       setLikedTracks((prev) => {
@@ -1100,7 +1633,7 @@ export default function App() {
     [pushToast],
   );
 
-  // Playlists CRUD (strictly per user)
+  // Playlists CRUD
   const handleCreatePlaylist = useCallback(
     (name: string, initialTrack?: Track) => {
       const now = Date.now();
@@ -1176,7 +1709,7 @@ export default function App() {
     [pushToast],
   );
 
-  // Real Offline Download with live % progress & user-isolated IndexedDB
+  // On-Device Offline Download (IndexedDB + OPFS)
   const handleDownloadTrack = useCallback(
     async (track: Track) => {
       if (downloadingIds.has(track.id) || offlineMap.has(track.id)) return;
@@ -1191,14 +1724,16 @@ export default function App() {
             setDownloadProgressMap((prev) => new Map(prev).set(track.id, pct));
           },
         );
-        const saved = await saveOfflineTrack(targetUserId, track, blob, mimeType);
+        await saveVaultTrack(targetUserId, track, blob, mimeType);
         if (hydratedUserIdRef.current === targetUserId) {
-          setOfflineRecords((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
+          const updated = await getVaultTracks(targetUserId);
+          setOfflineRecords(updated);
+          getDeviceInternalStorageStats(targetUserId).then(setStorageStats);
         }
-        pushToast(`"${track.title}" cached offline for ${activeProfile.name}`, 'success');
+        pushToast(`"${track.title}" saved to device storage`, 'success');
       } catch (err) {
         const reason = err instanceof Error ? err.message : 'Download failed';
-        pushToast(`Could not cache "${track.title}": ${reason}`, 'error');
+        pushToast(`Could not download "${track.title}": ${reason}`, 'error');
       } finally {
         setDownloadingIds((prev) => {
           const next = new Set(prev);
@@ -1212,10 +1747,9 @@ export default function App() {
         });
       }
     },
-    [activeProfile.name, activeProfileId, downloadingIds, offlineMap, pushToast, settings.audioQuality],
+    [activeProfileId, downloadingIds, offlineMap, pushToast, settings.audioQuality],
   );
 
-  // Save Audio File directly to device storage
   const handleSaveToDevice = useCallback(
     async (track: Track) => {
       if (downloadingIds.has(track.id)) return;
@@ -1266,8 +1800,9 @@ export default function App() {
   const handleRemoveDownload = useCallback(
     async (trackId: string) => {
       try {
-        await deleteOfflineTrack(activeProfileId, trackId);
+        await deleteVaultTrack(activeProfileId, trackId);
         setOfflineRecords((prev) => prev.filter((r) => r.id !== trackId));
+        getDeviceInternalStorageStats(activeProfileId).then(setStorageStats);
         pushToast('Removed offline track from storage', 'info');
       } catch {
         pushToast('Failed to remove offline track', 'error');
@@ -1278,8 +1813,9 @@ export default function App() {
 
   const handleClearOfflineCache = useCallback(async () => {
     try {
-      await clearOfflineTracks(activeProfileId);
+      await clearVaultTracks(activeProfileId);
       setOfflineRecords([]);
+      getDeviceInternalStorageStats(activeProfileId).then(setStorageStats);
       pushToast(`Cleared offline cache for ${activeProfile.name}`, 'info');
     } catch {
       pushToast('Failed to clear offline cache', 'error');
@@ -1295,6 +1831,7 @@ export default function App() {
       likedTracks,
       playlists,
       recentSearches,
+      historyTracks,
       offlineTrackMetadata: offlineRecords.map((r) => ({
         id: r.id,
         title: r.track.title,
@@ -1314,7 +1851,41 @@ export default function App() {
     document.body.removeChild(anchor);
     window.setTimeout(() => URL.revokeObjectURL(url), 4000);
     pushToast(`Exported backup JSON for ${activeProfile.name}`, 'success');
-  }, [activeProfile, likedTracks, offlineRecords, playlists, pushToast, recentSearches, settings]);
+  }, [
+    activeProfile,
+    historyTracks,
+    likedTracks,
+    offlineRecords,
+    playlists,
+    pushToast,
+    recentSearches,
+    settings,
+  ]);
+
+  const handleShuffleSpeedDial = useCallback(() => {
+    if (exploreShelves.speedDial.length === 0) return;
+    const shuffled = shuffleArray(exploreShelves.speedDial);
+    handlePlayTrack(shuffled[0], shuffled);
+    pushToast('Shuffling Speed Dial mix', 'info');
+  }, [exploreShelves.speedDial, handlePlayTrack, pushToast]);
+
+  const handlePlayCommunityPlaylist = useCallback(
+    (playlist: HomeCommunityPlaylist) => {
+      if (playlist.tracks.length === 0) return;
+      handlePlayTrack(playlist.tracks[0], playlist.tracks);
+      pushToast(`Playing "${playlist.title}"`, 'info');
+    },
+    [handlePlayTrack, pushToast],
+  );
+
+  const handleSelectMoodGenreCard = useCallback(
+    (queryStr: string) => {
+      setSearchQuery(queryStr);
+      setActiveTab('search');
+      void runSearch(queryStr, true);
+    },
+    [runSearch],
+  );
 
   const offlineTotalBytes = useMemo(
     () => offlineRecords.reduce((acc, rec) => acc + rec.sizeBytes, 0),
@@ -1325,15 +1896,22 @@ export default function App() {
   const miniProgressPct = (currentTime / safeDuration) * 100;
 
   return (
-    <div className="min-h-screen bg-[var(--bg-surface)] text-[#FAFAFA] flex flex-col md:grid md:grid-cols-[88px_minmax(0,1fr)] md:h-screen md:overflow-hidden lg:grid-cols-[248px_minmax(0,1fr)_340px] transition-colors duration-300">
-      {/* Primary Studio DSP Audio Engine (CORS-enabled for Web Audio EQ & Compression) */}
+    <div
+      className="min-h-screen bg-[var(--bg-surface)] text-[#FAFAFA] flex flex-col md:grid md:grid-cols-[88px_minmax(0,1fr)] md:h-screen md:overflow-hidden lg:grid-cols-[248px_minmax(0,1fr)_340px] transition-colors duration-700"
+      style={{
+        backgroundImage: currentTrack
+          ? 'radial-gradient(ellipse at 50% -10%, rgba(var(--accent-rgb), 0.14) 0%, transparent 55%)'
+          : undefined,
+      }}
+    >
+      {/* Primary Studio DSP Audio Engine */}
       <audio
         ref={audioRef}
         crossOrigin="anonymous"
         playsInline
         preload="auto"
         onTimeUpdate={() => {
-          if (!usingFallbackAudioRef.current && audioRef.current) {
+          if (!usingFallbackAudioRef.current && audioRef.current && mediaMode === 'audio') {
             setCurrentTime(audioRef.current.currentTime);
           }
         }}
@@ -1354,17 +1932,17 @@ export default function App() {
           if (!usingFallbackAudioRef.current) setIsPlaying(true);
         }}
         onPause={() => {
-          if (!usingFallbackAudioRef.current) setIsPlaying(false);
+          if (!usingFallbackAudioRef.current && mediaMode === 'audio') setIsPlaying(false);
         }}
       />
 
-      {/* Transparent Fallback Audio Engine (handles non-CORS third-party mirrors without silence) */}
+      {/* Transparent Fallback Audio Engine */}
       <audio
         ref={fallbackAudioRef}
         playsInline
         preload="auto"
         onTimeUpdate={() => {
-          if (usingFallbackAudioRef.current && fallbackAudioRef.current) {
+          if (usingFallbackAudioRef.current && fallbackAudioRef.current && mediaMode === 'audio') {
             setCurrentTime(fallbackAudioRef.current.currentTime);
           }
         }}
@@ -1385,14 +1963,14 @@ export default function App() {
           if (usingFallbackAudioRef.current) setIsPlaying(true);
         }}
         onPause={() => {
-          if (usingFallbackAudioRef.current) setIsPlaying(false);
+          if (usingFallbackAudioRef.current && mediaMode === 'audio') setIsPlaying(false);
         }}
       />
 
-      {/* Tablet / iPad Persistent Side Rail (768px - 1024px) */}
+      {/* Tablet / iPad Persistent Side Rail */}
       <aside
         aria-label="Tablet navigation"
-        className="hidden md:flex lg:hidden flex-col items-center justify-between border-r border-white/[0.08] bg-[var(--bg-surface)] py-5 px-2 overflow-y-auto"
+        className="hidden md:flex lg:hidden flex-col items-center justify-between border-r border-white/[0.08] bg-[var(--bg-surface)] py-5 px-2 overflow-y-auto transition-colors duration-700"
       >
         <div className="flex flex-col items-center gap-6 w-full">
           <BrandLogo size={32} showWordmark={false} />
@@ -1413,7 +1991,7 @@ export default function App() {
                   aria-current={active ? 'page' : undefined}
                   className={`w-full py-2.5 px-1 rounded-2xl flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors ${
                     active
-                      ? 'bg-zinc-900 text-[var(--accent-color)] hairline-border'
+                      ? 'material-surface text-[var(--accent-color)]'
                       : 'text-[#A1A1AA] hover:text-[#FAFAFA] hover:bg-white/[0.04]'
                   }`}
                 >
@@ -1444,7 +2022,7 @@ export default function App() {
       {/* Desktop Left Navigation Sidebar */}
       <aside
         aria-label="Primary navigation"
-        className="hidden lg:flex flex-col justify-between border-r border-white/[0.08] bg-[var(--bg-surface)] p-6 overflow-y-auto"
+        className="hidden lg:flex flex-col justify-between border-r border-white/[0.08] bg-[var(--bg-surface)] p-6 overflow-y-auto transition-colors duration-700"
       >
         <div className="space-y-8">
           <div className="flex items-center justify-between">
@@ -1474,7 +2052,7 @@ export default function App() {
                   aria-current={active ? 'page' : undefined}
                   className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
                     active
-                      ? 'bg-zinc-900 text-[var(--accent-color)] hairline-border'
+                      ? 'material-surface text-[var(--accent-color)]'
                       : 'text-[#A1A1AA] hover:text-[#FAFAFA] hover:bg-white/[0.04]'
                   }`}
                 >
@@ -1485,9 +2063,8 @@ export default function App() {
             })}
           </nav>
 
-          {/* Quick Global Category Shortcuts */}
           <div className="space-y-2.5 pt-2 border-t border-white/[0.08]">
-            <p className="text-xs font-medium text-[#A1A1AA] px-1">Discover</p>
+            <p className="text-xs font-medium text-[#A1A1AA] px-1">Moods</p>
             <div className="space-y-1">
               {MOOD_FILTERS.filter((m) => m !== 'All').map((mood) => (
                 <button
@@ -1510,7 +2087,7 @@ export default function App() {
           </div>
         </div>
 
-        {/* Offline Cache + Founder Credit Footer */}
+        {/* Offline Storage + Founder Credit Footer */}
         <div className="space-y-3 pt-4">
           <button
             type="button"
@@ -1518,13 +2095,13 @@ export default function App() {
               setLibrarySubTab('downloaded');
               setActiveTab('library');
             }}
-            className="w-full flex items-center gap-3 p-3.5 rounded-2xl glass-surface text-left hover:bg-zinc-900 transition-colors"
+            className="w-full flex items-center gap-3 p-3.5 rounded-2xl material-surface text-left hover:brightness-110 transition-all"
           >
             <HardDrive className="w-4 h-4 text-[var(--accent-color)] shrink-0" />
             <div className="min-w-0">
-              <p className="text-xs font-medium text-[#FAFAFA]">Offline Ready</p>
+              <p className="text-xs font-medium text-[#FAFAFA]">Device Storage</p>
               <p className="text-[11px] text-[#A1A1AA] font-mono-tabular">
-                {offlineRecords.length} {offlineRecords.length === 1 ? 'track' : 'tracks'} cached
+                {offlineRecords.length} {offlineRecords.length === 1 ? 'track' : 'tracks'} saved
               </p>
             </div>
           </button>
@@ -1544,15 +2121,10 @@ export default function App() {
       {/* Main Content Stage */}
       <main className="flex-1 min-w-0 md:overflow-y-auto px-4 sm:px-8 pt-[calc(1.25rem+env(safe-area-inset-top,0px))] md:pt-5 pb-[calc(8.75rem+env(safe-area-inset-bottom,0px))] md:pb-24 lg:pb-10">
         <div className="max-w-3xl mx-auto">
-          {/* Top Utility Header Bar (Mobile/Tablet Brand + Install + Settings & Profile Switcher) */}
-          <div className="flex items-center justify-between gap-3 mb-5">
-            <div className="flex items-center gap-2.5 lg:hidden">
-              <div className="md:hidden">
-                <BrandLogo size={28} />
-              </div>
-              <div className="hidden md:block lg:hidden">
-                <BrandLogo size={26} />
-              </div>
+          {/* Top Header: Brand/Status, Listening History, Listen Together, Settings, Profile */}
+          <div className="flex items-center justify-between gap-2 mb-5">
+            <div className="flex items-center gap-2 lg:hidden shrink-0">
+              <BrandLogo size={28} />
               {!isOnline && (
                 <span className="inline-flex items-center gap-1 text-[11px] text-amber-400">
                   <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1563,16 +2135,16 @@ export default function App() {
 
             <div className="hidden lg:flex items-center gap-2 text-xs text-[#A1A1AA]">
               <span className="px-2.5 py-1 rounded-full bg-white/[0.03] border border-white/[0.06] font-mono-tabular">
-                EQ: {EQ_PRESETS[settings.eqPreset]?.label || 'Custom'}
+                EQ: {EQ_PRESETS[settings.eqPreset]?.label || 'Flat'}
               </span>
-              {settings.amoledPureBlack && (
+              {settings.adaptiveAlbumTheme && (
                 <span className="px-2.5 py-1 rounded-full bg-white/[0.03] border border-white/[0.06]">
-                  AMOLED
+                  Material You
                 </span>
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <PWAInstallButton variant="header" />
 
               {sleepTimerOption !== 'off' && (
@@ -1580,7 +2152,7 @@ export default function App() {
                   type="button"
                   onClick={() => setIsSettingsModalOpen(true)}
                   aria-label="Sleep timer active, open settings"
-                  className="h-9 px-2.5 rounded-full glass-surface text-[11px] font-mono-tabular text-[var(--accent-color)] inline-flex items-center gap-1.5"
+                  className="h-9 px-2.5 rounded-full material-surface text-[11px] font-mono-tabular text-[var(--accent-color)] inline-flex items-center gap-1.5"
                 >
                   <Timer className="w-3.5 h-3.5" />
                   <span>
@@ -1595,9 +2167,39 @@ export default function App() {
 
               <button
                 type="button"
+                onClick={() => setIsHistoryModalOpen(true)}
+                aria-label="Listening history"
+                title="Listening History"
+                className="w-9 h-9 rounded-full material-surface flex items-center justify-center text-zinc-300 hover:text-white transition-colors"
+              >
+                <History className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsListenModalOpen(true)}
+                aria-label="Listen Together room"
+                title="Listen Together"
+                className={`h-9 px-2.5 rounded-full flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                  listenRoomCode
+                    ? 'bg-[var(--accent-color)] text-zinc-950 font-semibold'
+                    : 'material-surface text-zinc-300 hover:text-white'
+                }`}
+              >
+                <Users className="w-4 h-4 shrink-0" />
+                {listenRoomCode ? (
+                  <span className="font-mono-tabular text-[11px]">{listenRoomCode}</span>
+                ) : (
+                  <span className="hidden sm:inline text-xs font-medium">Listen Together</span>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setIsSettingsModalOpen(true)}
                 aria-label="Open settings"
-                className="w-9 h-9 rounded-full glass-surface flex items-center justify-center text-zinc-300 hover:text-white hover:bg-zinc-900 transition-colors"
+                title="Settings"
+                className="w-9 h-9 rounded-full material-surface flex items-center justify-center text-zinc-300 hover:text-white transition-colors"
               >
                 <Settings className="w-4 h-4" />
               </button>
@@ -1606,7 +2208,7 @@ export default function App() {
                 type="button"
                 onClick={() => setIsProfileModalOpen(true)}
                 aria-label={`Switch user profile (active: ${activeProfile.name})`}
-                className="h-9 pl-1.5 pr-3 rounded-full glass-surface hover:bg-zinc-900 flex items-center gap-2 transition-colors"
+                className="h-9 pl-1.5 pr-1.5 sm:pr-3 rounded-full material-surface hover:brightness-110 flex items-center gap-2 transition-all shrink-0"
               >
                 <span
                   className="w-6 h-6 rounded-full flex items-center justify-center text-xs"
@@ -1617,7 +2219,7 @@ export default function App() {
                 >
                   {activeProfile.avatarEmoji}
                 </span>
-                <span className="text-xs font-medium text-[#FAFAFA] max-w-[84px] truncate">
+                <span className="hidden sm:inline text-xs font-medium text-[#FAFAFA] max-w-[78px] truncate">
                   {activeProfile.name}
                 </span>
               </button>
@@ -1628,24 +2230,23 @@ export default function App() {
             <ExploreView
               selectedMood={selectedMood}
               onSelectMood={setSelectedMood}
-              tracks={exploreTracks}
+              shelves={exploreShelves}
               isLoading={isLoadingExplore}
               errorMessage={exploreError}
               onRetry={() => setExploreReloadNonce((n) => n + 1)}
+              onRefreshMix={() => setExploreReloadNonce((n) => n + 1)}
               currentTrackId={currentTrack?.id ?? null}
               isPlaying={isPlaying}
-              likedIds={likedIds}
               offlineMap={offlineMap}
               downloadingIds={downloadingIds}
               downloadProgressMap={downloadProgressMap}
-              onPlayTrack={handlePlayTrack}
-              onToggleLike={handleToggleLike}
+              onPlayTrack={(t, list) => handlePlayTrack(t, list, false)}
+              onPlayVideo={(t, list) => handlePlayTrack(t, list, true)}
+              onShuffleSpeedDial={handleShuffleSpeedDial}
+              onPlayCommunityPlaylist={handlePlayCommunityPlaylist}
+              onSelectMoodGenreCard={handleSelectMoodGenreCard}
               onDownload={handleDownloadTrack}
-              onSaveToDevice={handleSaveToDevice}
               onRemoveDownload={handleRemoveDownload}
-              onPlayNext={handlePlayNext}
-              onAddToQueue={handleAddToQueue}
-              onAddToPlaylist={(t) => setPlaylistTargetTrack(t)}
             />
           )}
 
@@ -1663,7 +2264,7 @@ export default function App() {
               }}
               recentSearches={recentSearches}
               onClearRecent={() => setRecentSearches([])}
-              results={searchResults}
+              richResult={richSearchResult}
               isLoading={isLoadingSearch}
               hasSearched={hasSearched}
               errorMessage={searchError}
@@ -1678,7 +2279,8 @@ export default function App() {
               offlineMap={offlineMap}
               downloadingIds={downloadingIds}
               downloadProgressMap={downloadProgressMap}
-              onPlayTrack={handlePlayTrack}
+              onPlayTrack={(t, list) => handlePlayTrack(t, list, false, true)}
+              onPlayVideo={(t, list) => handlePlayTrack(t, list, true, true)}
               onToggleLike={handleToggleLike}
               onDownload={handleDownloadTrack}
               onSaveToDevice={handleSaveToDevice}
@@ -1696,13 +2298,15 @@ export default function App() {
               offlineRecords={offlineRecords}
               likedTracks={likedTracks}
               playlists={playlists}
+              historyTracks={historyTracks}
+              storageStats={storageStats}
               currentTrackId={currentTrack?.id ?? null}
               isPlaying={isPlaying}
               likedIds={likedIds}
               offlineMap={offlineMap}
               downloadingIds={downloadingIds}
               downloadProgressMap={downloadProgressMap}
-              onPlayTrack={handlePlayTrack}
+              onPlayTrack={(t, list) => handlePlayTrack(t, list, false)}
               onToggleLike={handleToggleLike}
               onDownload={handleDownloadTrack}
               onSaveToDevice={handleSaveToDevice}
@@ -1713,6 +2317,10 @@ export default function App() {
               onCreatePlaylist={(name) => handleCreatePlaylist(name)}
               onDeletePlaylist={handleDeletePlaylist}
               onRemoveTrackFromPlaylist={handleRemoveTrackFromPlaylist}
+              onClearHistory={() => {
+                setHistoryTracks([]);
+                pushToast('Cleared listening history', 'info');
+              }}
               onExploreClick={() => setActiveTab('explore')}
             />
           )}
@@ -1731,6 +2339,8 @@ export default function App() {
         shuffle={shuffle}
         repeatMode={repeatMode}
         bitrateLabel={bitrateLabel}
+        autoPlayRadio={settings.autoPlayRadio}
+        isFetchingRadio={isFetchingRadio}
         onTogglePlay={handleTogglePlay}
         onPrev={handlePrev}
         onNext={handleNext}
@@ -1738,7 +2348,12 @@ export default function App() {
         onToggleShuffle={() => setShuffle((prev) => !prev)}
         onCycleRepeat={handleCycleRepeat}
         onExpandPlayer={() => setIsFullPlayerOpen(true)}
-        onSelectQueueTrack={(track) => handlePlayTrack(track, queue)}
+        onSelectQueueTrack={(track) => handlePlayTrack(track, queue, false)}
+        onToggleAutoPlayRadio={() =>
+          handleUpdateSettings({ autoPlayRadio: !settings.autoPlayRadio })
+        }
+        onReorderQueue={handleReorderQueue}
+        onRemoveFromQueue={handleRemoveFromQueue}
       />
 
       {/* Mobile Floating Mini-Player */}
@@ -1752,7 +2367,7 @@ export default function App() {
         onExpand={() => setIsFullPlayerOpen(true)}
       />
 
-      {/* Mobile Bottom Navigation Bar (< 768px only) */}
+      {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile navigation"
         className="md:hidden fixed bottom-0 left-0 right-0 z-30 min-h-[calc(3.5rem+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)] bg-[var(--bg-surface)]/95 backdrop-blur-xl border-t border-white/[0.08] grid grid-cols-3"
@@ -1782,10 +2397,16 @@ export default function App() {
         })}
       </nav>
 
-      {/* Expandable Full-Screen Now Playing Sheet */}
+      {/* Expandable Full-Screen Player (Audio | Video Switch + Lyrics + Up Next + Material You) */}
       <FullScreenPlayer
         isOpen={isFullPlayerOpen}
         track={currentTrack}
+        mediaMode={mediaMode}
+        onChangeMediaMode={handleChangeMediaMode}
+        resolvedVideo={resolvedVideo}
+        isLoadingVideo={isLoadingVideo}
+        videoError={videoError}
+        onVideoTimestampSync={(sec) => setCurrentTime(sec)}
         isPlaying={isPlaying}
         isBuffering={isBuffering}
         currentTime={currentTime}
@@ -1828,9 +2449,19 @@ export default function App() {
         onRemoveDownload={handleRemoveDownload}
         onAddToPlaylist={(t) => setPlaylistTargetTrack(t)}
         onOpenSettings={() => setIsSettingsModalOpen(true)}
+        queue={queue}
+        currentIndex={currentIndex}
+        autoPlayRadio={settings.autoPlayRadio}
+        isFetchingRadio={isFetchingRadio}
+        onToggleAutoPlayRadio={() =>
+          handleUpdateSettings({ autoPlayRadio: !settings.autoPlayRadio })
+        }
+        onSelectQueueTrack={handleSelectQueueIndex}
+        onReorderQueue={handleReorderQueue}
+        onRemoveFromQueue={handleRemoveFromQueue}
       />
 
-      {/* Multi-User Profile Switcher Modal */}
+      {/* PIN-Free Multi-User Profile Switcher Modal */}
       <ProfileModal
         isOpen={isProfileModalOpen}
         profiles={profiles}
@@ -1851,6 +2482,7 @@ export default function App() {
         offlineTrackCount={offlineRecords.length}
         offlineTotalBytes={offlineTotalBytes}
         recentSearchCount={recentSearches.length}
+        storageStats={storageStats}
         onClose={() => setIsSettingsModalOpen(false)}
         onUpdateSettings={handleUpdateSettings}
         onSelectEqPreset={handleSelectEqPreset}
@@ -1862,6 +2494,42 @@ export default function App() {
         }}
         onClearOfflineCache={handleClearOfflineCache}
         onExportProfileBackup={handleExportProfileBackup}
+        onWipeProfileStorage={handleWipeProfileStorage}
+      />
+
+      {/* Listen Together P2P Room Modal */}
+      <ListenTogetherModal
+        isOpen={isListenModalOpen}
+        roomCode={listenRoomCode}
+        role={listenRole}
+        status={listenStatus}
+        peers={listenPeers}
+        onClose={() => setIsListenModalOpen(false)}
+        onHostRoom={handleHostListenRoom}
+        onJoinRoom={handleJoinListenRoom}
+        onLeaveRoom={handleLeaveListenRoom}
+      />
+
+      {/* Listening History Drawer/Modal */}
+      <ListeningHistoryModal
+        isOpen={isHistoryModalOpen}
+        history={historyTracks}
+        currentTrackId={currentTrack?.id ?? null}
+        isPlaying={isPlaying}
+        offlineMap={offlineMap}
+        downloadingIds={downloadingIds}
+        downloadProgressMap={downloadProgressMap}
+        onClose={() => setIsHistoryModalOpen(false)}
+        onPlayTrack={(t, list) => {
+          setIsHistoryModalOpen(false);
+          handlePlayTrack(t, list, false);
+        }}
+        onDownload={handleDownloadTrack}
+        onRemoveDownload={handleRemoveDownload}
+        onClearHistory={() => {
+          setHistoryTracks([]);
+          pushToast('Cleared listening history', 'info');
+        }}
       />
 
       {/* Add-to-Playlist Picker Modal */}
@@ -1873,7 +2541,7 @@ export default function App() {
         onCreatePlaylistWithTrack={(name, track) => handleCreatePlaylist(name, track)}
       />
 
-      {/* Graceful Error / Status Toast Stack */}
+      {/* Graceful Status Toast Stack */}
       <div
         aria-live="polite"
         className="fixed top-4 right-4 z-[60] flex flex-col gap-2 max-w-xs sm:max-w-sm pointer-events-none"
